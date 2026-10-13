@@ -1,0 +1,17 @@
+# Tools
+/tools/
+# Docs
+/docs/
+# Lib modules and other
+node_modules/
+dist/
+build/
+coverage/
+.vitest/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+reports/
+# Idea
+.idea
