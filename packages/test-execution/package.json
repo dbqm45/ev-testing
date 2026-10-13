@@ -1,0 +1,9 @@
+{
+  "name": "@ev-testing/test-execution",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Wykonanie testu (Test Execution) - kontekst core. Szkielet, bez logiki domenowej.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts"
+}
