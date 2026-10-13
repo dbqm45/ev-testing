@@ -1,0 +1,24 @@
+# Load profile used by `evtest capacity` to find the CPMS breaking point:
+#   evtest capacity -f examples/capacity.yaml --sizes 100,1000,5000,10000
+name: "Capacity"
+
+target:
+  url: ${CPMS_URL:-ws://localhost:9000/ocpp}
+
+fleet:
+  chargers: 100        # overridden by --sizes
+  ramp_up: 30s
+  defaults: { meter_interval: 30s, ping_interval: 30s }
+
+settings:
+  startup_timeout: 120s
+
+thresholds:
+  max_error_rate: 0.5%
+  max_latency_p95: 1s
+  max_reconnect_time: 60s
+
+tests:
+  - use: simultaneous_sessions
+  - use: reconnect_storm
+    params: { recovery: 120s }

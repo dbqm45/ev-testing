@@ -1,0 +1,39 @@
+name: charging_session
+id: CORE-010
+category: Core
+description: Full session on a share of the fleet - Authorize, StartTransaction, Charging, StopTransaction.
+tags: [smoke, conformance-ocpp16, mvp]
+params:
+  percentage: "50%"
+  session: "10s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    duration: "{{.session}}"
+    save_as: drivers
+  - at: 0s
+    action: expect
+    name: transactions started
+    group: drivers
+    expect: { event: tx_started }
+    within: 20s
+  - at: 0s
+    action: expect
+    name: connectors reported Charging
+    group: drivers
+    expect: { event: "status:Charging" }
+    within: 20s
+  - at: 0s
+    action: expect
+    name: transactions stopped
+    group: drivers
+    expect: { event: tx_stopped }
+    within: '{{add .session "25s"}}'
+thresholds:
+  min_session_success_rate: 100%
+  actions:
+    Authorize: { max_error_rate: 0% }
+    StartTransaction: { max_error_rate: 0% }
+    StopTransaction: { max_error_rate: 0% }

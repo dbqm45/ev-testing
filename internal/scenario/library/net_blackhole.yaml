@@ -1,0 +1,21 @@
+name: blackhole
+id: NET-009
+category: Connectivity
+description: Traffic is silently stalled (firewall drop) and later released.
+tags: [connectivity, chaos]
+params:
+  percentage: "20%"
+  duration: "20s"
+  recovery: "90s"
+actions:
+  - at: 0s
+    action: blackhole
+    percentage: "{{.percentage}}"
+    duration: "{{.duration}}"
+    save_as: stalled
+  - at: "{{.duration}}"
+    action: expect
+    name: stalled chargers recovered
+    group: stalled
+    expect: { online: 100% }
+    within: "{{.recovery}}"

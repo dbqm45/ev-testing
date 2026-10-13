@@ -1,0 +1,34 @@
+name: reboot_during_charging
+id: HW-003
+category: Hardware Faults
+description: Chargers crash and reboot mid-session; the interrupted transactions are reported after the reboot.
+tags: [hardware, mvp]
+params:
+  percentage: "20%"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: victims
+  - at: 5s
+    action: reboot
+    mode: hard
+    group: victims
+  - at: 5s
+    action: expect
+    name: chargers back after reboot
+    group: victims
+    expect: { event: reconnected }
+    within: 60s
+  - at: 5s
+    action: expect
+    name: interrupted transactions reported
+    group: victims
+    expect: { event: tx_stopped }
+    within: 60s
+  - at: 30s
+    action: expect
+    name: no transaction message lost
+    expect: { max_queue: 0 }
+    within: 45s

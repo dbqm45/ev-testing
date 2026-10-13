@@ -1,0 +1,26 @@
+name: remote_reset
+id: RC-002
+category: Remote Control
+description: The CPMS resets chargers (Reset.req); they reboot and are accepted again.
+tags: [conformance-ocpp16, mvp]
+requires: [reset]
+params:
+  percentage: "10%"
+actions:
+  - at: 0s
+    action: cpms_command
+    command: reset
+    percentage: "{{.percentage}}"
+    save_as: reset
+  - at: 0s
+    action: expect
+    name: Reset delivered
+    group: reset
+    expect: { event: "received:Reset" }
+    within: 15s
+  - at: 0s
+    action: expect
+    name: chargers rebooted and accepted
+    group: reset
+    expect: { event: reconnected }
+    within: 60s

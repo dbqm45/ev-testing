@@ -1,0 +1,20 @@
+name: boot_storm
+id: LOAD-002
+category: Performance
+description: The whole fleet reboots at once (e.g. after a power outage of a site or a region).
+tags: [load, chaos]
+params:
+  percentage: "100%"
+  recovery: "90s"
+actions:
+  - at: 0s
+    action: reboot
+    mode: hard
+    percentage: "{{.percentage}}"
+    save_as: rebooted
+  - at: 0s
+    action: expect
+    name: fleet accepted after mass reboot
+    group: rebooted
+    expect: { event: reconnected }
+    within: "{{.recovery}}"

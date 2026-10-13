@@ -1,0 +1,20 @@
+name: unlock_connector
+id: RC-003
+category: Remote Control
+description: The CPMS unlocks a connector (UnlockConnector.req).
+tags: [conformance-ocpp16]
+requires: [unlock]
+params:
+  percentage: "10%"
+actions:
+  - at: 0s
+    action: cpms_command
+    command: unlock
+    percentage: "{{.percentage}}"
+    save_as: unlock
+  - at: 0s
+    action: expect
+    name: UnlockConnector delivered
+    group: unlock
+    expect: { event: "received:UnlockConnector" }
+    within: 15s

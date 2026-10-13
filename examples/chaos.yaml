@@ -1,0 +1,56 @@
+# "Massive network outage" - a hand written chaos timeline.
+name: "Massive network outage"
+
+target:
+  url: ${CPMS_URL:-ws://localhost:9000/ocpp}
+
+fleet:
+  chargers: 1000
+  ramp_up: 30s
+  defaults: { ping_interval: 15s, meter_interval: 15s }
+
+thresholds:
+  max_reconnect_time: 60s
+
+scenarios:
+  - name: massive_network_outage
+    category: Chaos
+    description: 30% lose the uplink, the rest suffer latency and packet loss, then half of the fleet starts charging.
+    actions:
+      - at: 10s
+        action: disconnect
+        percentage: 30%
+        save_as: outage
+      - at: 15s
+        action: latency
+        latency: 5000ms
+        jitter: 1s
+        where: online
+      - at: 20s
+        action: packet_loss
+        loss: 40%
+        where: online
+      - at: 60s
+        action: clear_network        # network restored for everyone
+      - at: 60s
+        action: expect
+        name: outage group back online
+        group: outage
+        expect: { online: 100% }
+        within: 60s
+      - at: 90s
+        action: charging_start
+        where: idle
+        percentage: 50%
+        spread: 5s
+        save_as: drivers
+      - at: 90s
+        action: expect
+        name: sessions start after the outage
+        group: drivers
+        expect: { event: tx_started, ratio: 99% }
+        within: 45s
+
+  # Optional: restart the CPMS itself in the middle of charging.
+  # - use: cpms_restart
+  #   params: { command: "kubectl -n cpms rollout restart deploy/ocpp-gateway" }

@@ -1,0 +1,30 @@
+name: dns_failure
+id: NET-007
+category: Connectivity
+description: The CPMS hostname cannot be resolved after a connection reset; chargers keep retrying and recover.
+tags: [connectivity]
+params:
+  percentage: "20%"
+  duration: "20s"
+  recovery: "60s"
+actions:
+  - at: 0s
+    action: dns_failure
+    percentage: "{{.percentage}}"
+    duration: "{{.duration}}"
+    save_as: nodns
+  - at: 1s
+    action: tcp_reset
+    group: nodns
+  - at: 1s
+    action: expect
+    name: reconnect attempts fail while DNS is down
+    group: nodns
+    expect: { event: connect_failed }
+    within: 15s
+  - at: "{{.duration}}"
+    action: expect
+    name: chargers recovered after DNS outage
+    group: nodns
+    expect: { online: 100% }
+    within: "{{.recovery}}"

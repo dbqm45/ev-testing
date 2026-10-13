@@ -1,0 +1,28 @@
+name: ev_suspend_resume
+id: CORE-012
+category: Core
+description: The vehicle pauses charging (SuspendedEV) and resumes, reported via StatusNotification.
+tags: [conformance-ocpp16]
+params:
+  percentage: "20%"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: drivers
+  - at: 4s
+    action: ev_suspend
+    group: drivers
+    duration: 6s
+  - at: 4s
+    action: expect
+    group: drivers
+    expect: { status: SuspendedEV }
+    within: 5s
+  - at: 10s
+    action: expect
+    name: charging resumed
+    group: drivers
+    expect: { status: Charging }
+    within: 10s

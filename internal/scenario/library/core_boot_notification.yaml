@@ -1,0 +1,23 @@
+name: boot_notification
+id: CORE-001
+category: Core
+description: Power-cycled chargers send BootNotification and are accepted by the CPMS.
+tags: [conformance-ocpp16, mvp]
+params:
+  percentage: "20%"
+  within: "45s"
+actions:
+  - at: 0s
+    action: reboot
+    mode: hard
+    percentage: "{{.percentage}}"
+    save_as: rebooted
+  - at: 0s
+    action: expect
+    name: rebooted chargers accepted again
+    group: rebooted
+    expect: { event: boot_accepted }
+    within: "{{.within}}"
+thresholds:
+  actions:
+    BootNotification: { max_latency_p95: 2s, max_error_rate: 0% }

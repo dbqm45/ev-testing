@@ -1,1 +1,189 @@
-# ev-testing
+# evtest — EV Charging Reliability Platform
+
+> *Before you connect 10,000 chargers to production, connect 10,000 virtual ones.*
+
+`evtest` to platforma CI/CD + Digital Twin + Chaos Engineering dla infrastruktury ładowania EV.
+Dostaje nową wersję CPMS (backendu), uruchamia realistyczną flotę **wirtualnych ładowarek OCPP 1.6J**,
+wykonuje scenariusze, wstrzykuje awarie sieci i sprzętu, a na końcu mówi:
+
+**PASS / FAIL + dokładnie dlaczego + gdzie wystąpiła regresja.**
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│ evtest demo · CPMS mock-1.1 (buggy)                             ❌ FAIL │
+├────────────────────────────────────────────────────────────────────────┤
+│ Virtual chargers       50                                              │
+│ OCPP messages          2948                                            │
+├────────────────────────────────────────────────────────────────────────┤
+│ Connectivity           ██████████░░░░░░░░░░    50%  (1/2)              │
+│ Core                   ███████████████░░░░░    75%  (3/4)              │
+│ Remote Control         ░░░░░░░░░░░░░░░░░░░░     0%  (0/1)              │
+├────────────────────────────────────────────────────────────────────────┤
+│ 🔴 silent_network_loss: reconnect time (max)                           │
+│    actual:   17.54s (p95 17.54s, 10 reconnects)                        │
+│    expected: ≤ 15s                                                     │
+└────────────────────────────────────────────────────────────────────────┘
+
+silent_network_loss · reconnect time (max)
+  Charger: EVT-00014 (generic-ac-22, now online)
+  Timeline:
+       2.00s  action:disconnect                     — mode silent, for 12s
+       9.48s  disconnected                         ping failed: i/o timeout (network stalled)
+      10.38s  connect_failed                       dial tcp: network is unreachable (injected)
+      14.00s  revert:disconnect
+      15.13s  connect_failed                       HTTP 409 during WebSocket upgrade
+      19.36s  connect_failed                       HTTP 409 during WebSocket upgrade
+      22.83s  connected
+      22.83s  reconnected                          back online after 13.354s
+```
+
+## Co jest w MVP (v1)
+
+| Obszar | Co działa |
+|---|---|
+| **Virtual Charger Fleet** | 1–10 000+ ładowarek jako gorutyny; profile producentów (model, firmware, liczba złączy, moc), maszyna stanów OCPP 1.6J (`Available → Preparing → Charging → SuspendedEV → Finishing → Available`, `Faulted`, `Unavailable`), reconnect z backoffem i jitterem, kolejka offline transakcji (Start/Stop/MeterValues dostarczane po powrocie sieci), ping/pong WebSocket |
+| **Komendy CPMS → ładowarka** | RemoteStart/StopTransaction, Reset (Soft/Hard), UnlockConnector, Change/GetConfiguration, TriggerMessage, Set/ClearChargingProfile, GetCompositeSchedule, ChangeAvailability; nieznane akcje → `NotImplemented` |
+| **Network Fault Injection** | per ładowarka: disconnect (z zamknięciem lub *cichy* half-open TCP), latency + jitter, packet loss (jako retransmisje TCP), bandwidth, blackhole, DNS failure, TLS failure, TCP reset, flapping. Dodatkowo `evtest proxy` dla **prawdziwych** ładowarek |
+| **Hardware faults** | overtemperature, ground_fault, overcurrent, over/undervoltage, connector_lock, emergency_stop, meter_failure, relay_failure, cp_error, ev_communication, reader_failure, internal_error → właściwe kody błędów OCPP |
+| **Scenario Engine** | 29 gotowych scenariuszy z parametrami (Core, Remote Control, Smart Charging, Error Handling, Connectivity, Chaos, Hardware Faults, Performance), zestawy (`smoke`, `mvp`, `conformance-ocpp16`, `connectivity`, `chaos`, `hardware`, `load`) oraz własne osie czasu w YAML |
+| **Test definition jako kod** | YAML w repo CPMS, `${ENV:-default}`, progi globalne i per scenariusz, per akcja OCPP |
+| **Conformance** | scoring per kategoria (`Core 100%`, `Error Handling 71%` …) |
+| **Differential testing** | `evtest compare v1.json v2.json` → regresje latency / error rate / reconnect / statusów, exit 1 |
+| **Load / capacity** | `evtest capacity --sizes 100,1000,10000` → tabela i punkt załamania |
+| **Firmware × CPMS matrix** | `evtest matrix` → wersja CPMS × model/firmware → wynik |
+| **Raporty** | konsola (dashboard), `report.html`, `junit.xml` (GitHub/GitLab/Jenkins), `result.json`; osie czasu ładowarek przy każdej awarii |
+| **Observability** | `--metrics-addr` (Prometheus), `--trace` (każda ramka OCPP w JSONL), ID wiadomości OCPP = correlation ID `run.charger.seq` |
+| **Mock CPMS** | wbudowany Central System 1.6J z REST API i celowo włączanymi błędami (wolne akcje, błędy, gubienie odpowiedzi, odrzucanie duplikatów połączeń, limit połączeń) |
+
+## Szybki start
+
+```bash
+go build -o evtest ./cmd/evtest
+
+# 1. Demo end-to-end (mock CPMS w procesie, 50 ładowarek, ~2 min)
+./evtest demo              # → PASS
+./evtest demo --buggy      # → FAIL: wolny StopTransaction + odrzucany reconnect
+./evtest compare evtest-report/result.json other/result.json   # różnice v1 vs v2
+
+# 2. Własny CPMS (albo mock w osobnym terminalu)
+./evtest mock-cpms --addr :9000
+CPMS_URL=ws://localhost:9000/ocpp ./evtest run -f examples/smoke.yaml
+
+# 3. Biblioteka scenariuszy
+./evtest scenarios
+./evtest scenarios -suite conformance-ocpp16
+```
+
+Docker: `docker compose up --build --abort-on-container-exit evtest`.
+
+## Definicja testu
+
+```yaml
+name: "Release 5.4.0"
+
+target:
+  url: ${CPMS_URL:-ws://localhost:9000/ocpp}   # charge point id jest doklejane: .../ocpp/EVT-00001
+  version: "5.4.0"
+  commands:                                     # opcjonalnie: API CPMS do komend zdalnych
+    remote_start:
+      url: "https://cpms/api/chargers/{{.ChargerID}}/remote-start"
+      body: '{"idTag":"{{.IDTag}}"}'
+      headers: { Authorization: "Bearer ${CPMS_TOKEN}" }
+
+fleet:
+  chargers: 5000
+  ramp_up: 60s
+  models:
+    - { profile: generic-ac-22, weight: 60, vendor: ABB, model: Terra AC, firmware: 1.8.21 }
+    - { profile: generic-dc-150, weight: 40, firmware: 3.2.0 }
+
+thresholds:
+  max_error_rate: 0.1%
+  max_latency_p95: 500ms
+  max_reconnect_time: 30s
+  actions:
+    StartTransaction: { max_latency_p95: 300ms }
+
+suites: [conformance-ocpp16]
+
+tests:
+  - use: reconnect_storm            # scenariusz z biblioteki
+    params: { percentage: 100% }
+  - use: network_loss
+    params: { percentage: 20%, outage: 30s }
+  - name: my_custom_chaos           # własna oś czasu
+    actions:
+      - { at: 10s, action: disconnect, percentage: 30%, save_as: cut }
+      - { at: 15s, action: latency, latency: 5s, where: online }
+      - { at: 20s, action: packet_loss, loss: 40%, where: online }
+      - { at: 60s, action: clear_network }
+      - { at: 60s, action: expect, group: cut, expect: { online: 100% }, within: 60s }
+      - { at: 90s, action: charging_start, percentage: 50%, where: idle }
+```
+
+Pełna referencja akcji, oczekiwań i progów: [docs/scenarios.md](docs/scenarios.md).
+
+## CI/CD
+
+```yaml
+# .github/workflows/cpms.yml w repozytorium CPMS
+- run: docker compose -f deploy/ephemeral.yml up -d          # wasz CPMS
+- run: evtest run -f evtest/release.yaml --report-dir evtest-report
+  env: { CPMS_URL: "ws://localhost:8180/ocpp", CPMS_VERSION: "${{ github.sha }}" }
+- uses: actions/upload-artifact@v4
+  if: always()
+  with: { name: evtest-report, path: evtest-report/ }
+```
+
+Kody wyjścia: `0` PASS/WARN, `1` FAIL (lub regresja w `compare`), `2` błąd konfiguracji.
+
+## Architektura
+
+```
+            evtest run / capacity / matrix / compare
+                          │
+                 ┌────────▼────────┐        ┌──────────────┐
+                 │ Scenario Engine │───────▶│  Reports     │ console · HTML · JUnit · JSON
+                 │ (YAML, library) │        └──────────────┘
+                 └───┬─────────┬───┘
+                     │         │ metrics hub (global + per scenario) ──▶ Prometheus
+              ┌──────▼───┐  ┌──▼──────────────┐
+              │  Fleet   │  │ CPMS commands   │ HTTP → API CPMS (remote start, reset…)
+              │ Manager  │  └─────────────────┘
+              └────┬─────┘
+       ┌───────────┼───────────┐
+  ┌────▼────┐ ┌────▼────┐ ┌────▼────┐   Virtual chargers (OCPP 1.6J state machine,
+  │ EVT-001 │ │ EVT-002 │ │ EVT-…   │   sessions, offline queue, hardware faults)
+  └────┬────┘ └────┬────┘ └────┬────┘
+  ┌────▼───────────▼───────────▼────┐
+  │  Fault injection link (per charger): down · silent · latency · loss ·
+  │  bandwidth · blackhole · DNS · TLS · TCP RST
+  └────────────────┬────────────────┘
+                   ▼
+                 CPMS  (wasz system albo `evtest mock-cpms`)
+```
+
+Szczegóły: [docs/architecture.md](docs/architecture.md). Roadmapa (chaos CPMS, 100k ładowarek,
+production replay, OCPP 2.0.1, digital twin, AI): [docs/roadmap.md](docs/roadmap.md).
+
+## Struktura repozytorium
+
+```
+cmd/evtest/            CLI
+internal/charger/      wirtualna ładowarka OCPP 1.6J
+internal/fleet/        flota, profile, selekcja
+internal/netfault/     wstrzykiwanie awarii sieci + proxy dla prawdziwych ładowarek
+internal/scenario/     definicje testów, silnik, biblioteka scenariuszy (library/*.yaml)
+internal/report/       wyniki, progi, konsola, HTML, JUnit, porównania
+internal/metrics/      histogramy, liczniki, Prometheus
+internal/mockcpms/     referencyjny Central System z wstrzykiwalnymi błędami
+internal/ocpp/         ramkowanie OCPP-J i wiadomości 1.6
+examples/              smoke, release, chaos, capacity, matrix
+```
+
+## Rozwój
+
+```bash
+go test -race ./...          # unit + end-to-end (flota vs mock CPMS, ~80 s)
+go test -short ./...         # bez testów end-to-end
+```

@@ -1,0 +1,23 @@
+name: meter_values
+id: CORE-011
+category: Core
+description: Charging sessions report periodic MeterValues (energy, power, SoC) that the CPMS accepts.
+tags: [conformance-ocpp16, mvp]
+params:
+  percentage: "30%"
+  within: "40s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: drivers
+  - at: 0s
+    action: expect
+    name: meter values accepted
+    group: drivers
+    expect: { event: meter_values_ok }
+    within: "{{.within}}"
+thresholds:
+  actions:
+    MeterValues: { max_error_rate: 0% }

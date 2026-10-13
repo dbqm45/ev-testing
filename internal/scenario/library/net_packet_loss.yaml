@@ -1,0 +1,26 @@
+name: packet_loss
+id: NET-006
+category: Connectivity
+description: Lossy uplink - retransmissions delay every message but nothing is lost.
+tags: [connectivity, mvp]
+params:
+  percentage: "30%"
+  loss: "20%"
+  duration: "30s"
+actions:
+  - at: 0s
+    action: packet_loss
+    loss: "{{.loss}}"
+    percentage: "{{.percentage}}"
+    duration: "{{.duration}}"
+    save_as: lossy
+  - at: 2s
+    action: send
+    message: Heartbeat
+    group: lossy
+  - at: 2s
+    action: expect
+    name: heartbeats delivered over lossy link
+    group: lossy
+    expect: { event: heartbeat_ok }
+    within: 25s

@@ -1,0 +1,29 @@
+name: emergency_stop
+id: HW-002
+category: Hardware Faults
+description: Emergency stop button pressed during charging.
+tags: [hardware]
+params:
+  percentage: "10%"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: victims
+  - at: 4s
+    action: fault
+    fault: emergency_stop
+    group: victims
+    duration: 8s
+  - at: 4s
+    action: expect
+    group: victims
+    expect: { status: Faulted }
+    within: 5s
+  - at: 4s
+    action: expect
+    name: transactions stopped with EmergencyStop
+    group: victims
+    expect: { event: tx_stopped }
+    within: 15s

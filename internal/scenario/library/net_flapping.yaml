@@ -1,0 +1,23 @@
+name: flapping_connection
+id: NET-004
+category: Connectivity
+description: Unstable uplink - the connection drops and returns every few seconds.
+tags: [connectivity, chaos]
+params:
+  percentage: "20%"
+  interval: "3s"
+  duration: "30s"
+  recovery: "60s"
+actions:
+  - at: 0s
+    action: flap
+    percentage: "{{.percentage}}"
+    interval: "{{.interval}}"
+    duration: "{{.duration}}"
+    save_as: flaky
+  - at: "{{.duration}}"
+    action: expect
+    name: flapping chargers stable again
+    group: flaky
+    expect: { online: 100% }
+    within: "{{.recovery}}"

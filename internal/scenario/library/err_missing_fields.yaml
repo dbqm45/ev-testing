@@ -1,0 +1,13 @@
+name: missing_required_fields
+id: ERR-003
+category: Error Handling
+description: A BootNotification without required fields is answered with a CALLERROR.
+tags: [conformance-ocpp16]
+actions:
+  - at: 0s
+    action: probe
+    kind: missing_fields
+  - at: 0s
+    action: expect
+    expect: { event: "probe:missing_fields:call_error" }
+    within: 20s

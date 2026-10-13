@@ -1,0 +1,26 @@
+name: simultaneous_sessions
+id: LOAD-001
+category: Performance
+description: Every idle charger starts a session at the same second.
+tags: [load, mvp]
+params:
+  percentage: "100%"
+  session: "20s"
+  max_start_p95: "2s"
+  min_success: "99%"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    duration: "{{.session}}"
+    save_as: rush
+  - at: 0s
+    action: expect
+    name: simultaneous sessions started
+    group: rush
+    expect: { event: tx_started, ratio: "{{.min_success}}" }
+    within: 30s
+thresholds:
+  min_session_success_rate: "{{.min_success}}"
+  max_session_start_p95: "{{.max_start_p95}}"

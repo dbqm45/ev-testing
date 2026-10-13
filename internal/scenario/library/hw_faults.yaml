@@ -1,0 +1,38 @@
+name: hardware_fault
+id: HW-001
+category: Hardware Faults
+description: A hardware fault during charging aborts the session, is reported as Faulted with the right error code and clears back to Available.
+tags: [hardware]
+params:
+  percentage: "20%"
+  fault: "overtemperature"
+  fault_duration: "10s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: victims
+  - at: 4s
+    action: fault
+    fault: "{{.fault}}"
+    group: victims
+    duration: "{{.fault_duration}}"
+  - at: 4s
+    action: expect
+    name: fault reported
+    group: victims
+    expect: { status: Faulted }
+    within: 5s
+  - at: 4s
+    action: expect
+    name: transaction stopped by fault
+    group: victims
+    expect: { event: tx_stopped }
+    within: 15s
+  - at: '{{add "4s" .fault_duration}}'
+    action: expect
+    name: connectors available after fault cleared
+    group: victims
+    expect: { status: Available }
+    within: 15s
