@@ -1,0 +1,42 @@
+name: fleet_chaos
+id: CHAOS-001
+category: Chaos
+description: Staged chaos - 10% then 20% of the fleet drop, a reconnect wave follows and 30% start charging while the fleet is still recovering.
+tags: [chaos, mvp]
+params:
+  recovery: "60s"
+  cpms_restart: ""
+actions:
+  - at: 1s
+    action: disconnect
+    percentage: 10%
+    save_as: wave1
+  - at: 2s
+    action: disconnect
+    percentage: 20%
+    where: online
+    save_as: wave2
+# {{if .cpms_restart}} (template guard kept in a comment so the raw file stays valid YAML)
+  - at: 3s
+    action: exec
+    name: restart CPMS
+    run: "{{.cpms_restart}}"
+# {{end}}
+  - at: 5s
+    action: reconnect
+  - at: 10s
+    action: charging_start
+    where: idle
+    percentage: 30%
+    save_as: drivers
+  - at: 10s
+    action: expect
+    name: sessions start during recovery
+    group: drivers
+    expect: { event: tx_started }
+    within: 30s
+  - at: 5s
+    action: expect
+    name: fleet recovered from chaos
+    expect: { online: 100% }
+    within: "{{.recovery}}"

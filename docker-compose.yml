@@ -1,0 +1,16 @@
+# Local playground: bundled mock CPMS + a smoke run against it.
+#   docker compose up --build --abort-on-container-exit evtest
+services:
+  cpms:
+    build: .
+    command: ["mock-cpms", "--addr", ":9000", "--ping-interval", "10s"]
+    ports: ["9000:9000"]
+
+  evtest:
+    build: .
+    depends_on: [cpms]
+    environment:
+      CPMS_URL: ws://cpms:9000/ocpp
+    command: ["run", "-f", "/examples/smoke.yaml", "--report-dir", "/reports", "--metrics-addr", ":9464"]
+    ports: ["9464:9464"]
+    volumes: ["./evtest-report:/reports"]

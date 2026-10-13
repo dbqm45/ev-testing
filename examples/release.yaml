@@ -1,0 +1,69 @@
+# Release gate: run on every release candidate before it reaches production.
+# Mirrors "Release 5.4.0" from the product description.
+name: "Release 5.4.0"
+
+target:
+  url: ${CPMS_URL:-ws://localhost:9000/ocpp}
+  version: "5.4.0"
+  # HTTP calls into the CPMS API that trigger Central System initiated
+  # operations. Templates: .ChargerID .IDTag .ConnectorID .TransactionID .Vars
+  # These URLs match the bundled mock CPMS; adapt them to your API.
+  commands:
+    remote_start:
+      method: POST
+      url: "http://localhost:9000/api/chargers/{{.ChargerID}}/remote-start"
+      body: '{"idTag":"{{.IDTag}}"}'
+      # headers: { Authorization: "Bearer ${CPMS_TOKEN}" }
+    remote_stop:
+      method: POST
+      url: "http://localhost:9000/api/chargers/{{.ChargerID}}/remote-stop"
+      body: '{"transactionId":{{.TransactionID}}}'
+    reset:
+      method: POST
+      url: "http://localhost:9000/api/chargers/{{.ChargerID}}/reset"
+      body: '{"type":"Soft"}'
+    unlock:
+      method: POST
+      url: "http://localhost:9000/api/chargers/{{.ChargerID}}/unlock"
+      body: '{"connectorId":{{.ConnectorID}}}'
+    set_charging_profile:
+      method: POST
+      url: "http://localhost:9000/api/chargers/{{.ChargerID}}/charging-profile"
+      body: '{"connectorId":{{.ConnectorID}},"limitW":7400}'
+
+fleet:
+  chargers: 500
+  ramp_up: 20s
+  models:
+    - { profile: generic-ac-22, weight: 50, vendor: ABB, model: Terra AC, firmware: 1.8.21 }
+    - { profile: generic-ac-11, weight: 20, vendor: Alfen, model: Eve Single, firmware: 6.4.0 }
+    - { profile: generic-dc-150, weight: 20, vendor: Siemens, model: Sicharge D, firmware: 3.2.0 }
+    - { profile: generic-dc-50, weight: 10 }
+  defaults:
+    meter_interval: 10s
+    ping_interval: 10s
+
+settings:
+  seed: 42          # same chargers are picked on every run
+  startup_timeout: 90s
+
+thresholds:
+  max_error_rate: 0.1%
+  max_latency_p95: 500ms
+  max_reconnect_time: 30s
+  min_session_success_rate: 99.9%
+  actions:
+    StartTransaction: { max_latency_p95: 300ms }
+    StopTransaction: { max_latency_p95: 2s }
+
+suites: [conformance-ocpp16]
+
+tests:
+  - use: reconnect_storm
+    params: { percentage: 100% }
+  - use: network_loss
+    params: { percentage: 20%, outage: 30s }
+  - use: simultaneous_sessions
+    params: { session: 30s }
+  - use: hardware_fault
+  - use: reboot_during_charging

@@ -1,0 +1,27 @@
+name: cpms_restart
+id: CHAOS-002
+category: Chaos
+description: Restart the CPMS (command supplied by you, e.g. kubectl rollout restart) while chargers are charging and verify the fleet recovers.
+tags: []
+params:
+  command: "echo 'set params.command to restart your CPMS'"
+  recovery: "120s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: 50%
+  - at: 5s
+    action: exec
+    name: restart CPMS
+    run: "{{.command}}"
+  - at: 6s
+    action: expect
+    name: fleet reconnected after CPMS restart
+    expect: { online: 100% }
+    within: "{{.recovery}}"
+  - at: 30s
+    action: expect
+    name: queued transaction messages delivered
+    expect: { max_queue: 0 }
+    within: "{{.recovery}}"

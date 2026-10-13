@@ -1,0 +1,26 @@
+name: reconnect_storm
+id: NET-003
+category: Connectivity
+description: The whole fleet loses connectivity and comes back at the same moment (e.g. after an ISP or VPN outage).
+tags: [connectivity, chaos, mvp]
+params:
+  percentage: "100%"
+  outage: "15s"
+  recovery: "60s"
+actions:
+  - at: 2s
+    action: disconnect
+    percentage: "{{.percentage}}"
+    duration: "{{.outage}}"
+    save_as: cut
+  - at: 3s
+    action: expect
+    group: cut
+    expect: { offline: 100% }
+    within: 10s
+  - at: '{{add "2s" .outage}}'
+    action: expect
+    name: fleet back online after storm
+    group: cut
+    expect: { online: 100% }
+    within: "{{.recovery}}"

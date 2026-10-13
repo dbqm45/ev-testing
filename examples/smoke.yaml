@@ -1,0 +1,21 @@
+# Quick smoke test for every pull request (~1 min).
+#   evtest mock-cpms &                     # or point CPMS_URL at your own CPMS
+#   evtest run -f examples/smoke.yaml
+name: "PR smoke test"
+
+target:
+  url: ${CPMS_URL:-ws://localhost:9000/ocpp}
+  version: ${CPMS_VERSION}
+
+fleet:
+  chargers: 20
+  ramp_up: 2s
+  defaults:
+    meter_interval: 5s
+    ping_interval: 10s
+
+thresholds:
+  max_error_rate: 0.1%
+  max_latency_p95: 500ms
+
+suites: [smoke]

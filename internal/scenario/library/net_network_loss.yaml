@@ -1,0 +1,32 @@
+name: network_loss
+id: NET-001
+category: Connectivity
+description: Part of the fleet loses its uplink during charging. Sessions continue offline, the chargers reconnect and deliver the queued transaction messages.
+tags: [connectivity, mvp]
+params:
+  percentage: "30%"
+  outage: "20s"
+  mode: "close"
+  recovery: "60s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "50%"
+  - at: 3s
+    action: disconnect
+    mode: "{{.mode}}"
+    percentage: "{{.percentage}}"
+    duration: "{{.outage}}"
+    save_as: cut
+  - at: '{{add "3s" .outage}}'
+    action: expect
+    name: disconnected chargers back online
+    group: cut
+    expect: { online: 100% }
+    within: "{{.recovery}}"
+  - at: '{{add "3s" .outage}}'
+    action: expect
+    name: offline transaction messages delivered
+    expect: { max_queue: 0 }
+    within: "{{.recovery}}"

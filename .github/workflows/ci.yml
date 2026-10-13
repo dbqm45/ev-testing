@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Vet
+        run: go vet ./...
+      - name: Unit and end-to-end tests
+        run: go test -race ./...
+
+  # Dogfooding: the same flow a CPMS team would add to its own pipeline.
+  smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build -o evtest ./cmd/evtest
+      - name: Start CPMS under test (bundled mock)
+        run: ./evtest mock-cpms --addr :9000 &
+      - name: Run virtual fleet
+        env:
+          CPMS_URL: ws://localhost:9000/ocpp
+          CPMS_VERSION: ${{ github.sha }}
+        run: ./evtest run -f examples/smoke.yaml --chargers 200 --report-dir evtest-report
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evtest-report
+          path: evtest-report/
+      - name: Publish test results
+        if: always()
+        run: |
+          echo "### evtest" >> "$GITHUB_STEP_SUMMARY"
+          echo "Report: download the \`evtest-report\` artifact (report.html, junit.xml, result.json)." >> "$GITHUB_STEP_SUMMARY"

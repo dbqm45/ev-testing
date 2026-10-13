@@ -1,0 +1,27 @@
+name: authorize_invalid
+id: CORE-004
+category: Core
+description: An unknown RFID tag is rejected by Authorize and no transaction is started.
+tags: [smoke, conformance-ocpp16, mvp]
+params:
+  percentage: "10%"
+  id_tag: "INVALID-0000"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    id_tag: "{{.id_tag}}"
+    save_as: strangers
+  - at: 0s
+    action: expect
+    name: invalid tag rejected
+    group: strangers
+    expect: { event: authorize_rejected }
+    within: 15s
+  - at: 1s
+    action: expect
+    name: no transaction for invalid tag
+    group: strangers
+    expect: { no_event: tx_started }
+    within: 10s

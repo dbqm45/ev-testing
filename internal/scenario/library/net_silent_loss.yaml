@@ -1,0 +1,22 @@
+name: silent_network_loss
+id: NET-002
+category: Connectivity
+description: Half-open TCP - the uplink silently drops packets. The CPMS still believes the old connection is alive when the charger reconnects. Lower fleet ping_interval to make outages longer than the detection time.
+tags: [connectivity, chaos]
+params:
+  percentage: "20%"
+  outage: "45s"
+  recovery: "120s"
+actions:
+  - at: 2s
+    action: disconnect
+    mode: silent
+    percentage: "{{.percentage}}"
+    duration: "{{.outage}}"
+    save_as: cut
+  - at: '{{add "2s" .outage}}'
+    action: expect
+    name: chargers recovered after silent outage
+    group: cut
+    expect: { online: 100% }
+    within: "{{.recovery}}"
