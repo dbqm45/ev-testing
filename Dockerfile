@@ -6,7 +6,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/evtest ./cmd/evtest
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates
+# CA certificates come from the build stage, so no package download is needed.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/evtest /usr/local/bin/evtest
 COPY examples /examples
 ENTRYPOINT ["evtest"]
