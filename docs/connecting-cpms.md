@@ -188,19 +188,31 @@ thresholds:
 Lista scenariuszy: `./run.sh evtest scenarios`. Pełna referencja pól: [scenarios.md](scenarios.md).
 Najpełniejszy działający przykład: `examples/steve.yaml`.
 
-## Uruchamianie z Dockerem (bez Go) – na co uważać
+## Uruchamianie z Dockerem (bez Go)
 
-Bez zainstalowanego Go `./run.sh evtest …` uruchamia `evtest` w kontenerze Dockera:
+Bez zainstalowanego Go `./run.sh evtest …` (albo `npm run evtest -- …`) uruchamia `evtest`
+w kontenerze Dockera. Skrypt dba o to, żeby działało to tak samo jak lokalnie:
 
-- **`localhost` w kontenerze to kontener, nie Twój komputer.** CPMS działający lokalnie adresuj
-  jako `host.docker.internal:PORT` (Docker Desktop na macOS/Windows). Zdalny CPMS
-  (`wss://cpms-staging…`) działa bez zmian.
-- **Zmienne środowiskowe nie są przekazywane do kontenera.** `${CPMS_TOKEN}` i podobne w YAML
-  zostaną puste – na razie wpisuj wartości bezpośrednio w pliku (nie commituj sekretów!) albo
-  zainstaluj Go, wtedy `evtest` działa bezpośrednio na hoście i widzi zmienne środowiskowe.
+- **Zmienne środowiskowe są przekazywane do kontenera:** wszystkie `CPMS_*`, `STEVE_*`
+  i `EVTEST_*`. Inne nazwy wskaż w `EVTEST_ENV`, oddzielone spacjami:
+  ```bash
+  CPMS_URL=wss://cpms-staging.firma.pl/ocpp/{id} CPMS_TOKEN=… ./run.sh evtest run -f my-cpms.yaml
+  EVTEST_ENV="API_KEY PROXY_TOKEN" API_KEY=… ./run.sh evtest run -f my-cpms.yaml
+  ```
+  Dlatego w YAML najlepiej używać `${CPMS_…}` – sekrety zostają poza plikiem.
+- **`localhost` wskazuje na Twój komputer.** W kontenerze `localhost` to sam kontener, więc
+  `evtest` automatycznie zamienia `localhost` / `127.0.0.1` w adresach z definicji testu
+  (`target.url`, `provision`, `commands`, cele `matrix`) na `host.docker.internal` i wypisuje
+  o tym informację. CPMS uruchomiony lokalnie działa więc bez zmian w YAML:
+  ```bash
+  CPMS_URL=ws://localhost:8080/ocpp ./run.sh evtest run -f examples/smoke.yaml
+  ```
+  Na Linuksie CPMS musi nasłuchiwać na wszystkich interfejsach (`0.0.0.0`), nie tylko na
+  `127.0.0.1`. Przepisywanie wyłączysz przez `EVTEST_HOST_ALIAS=` (pusta wartość).
 - Plik YAML musi leżeć w katalogu repozytorium (jest montowany do kontenera jako `/work`).
+- Adresy w akcjach `http` wewnątrz scenariuszy nie są przepisywane – użyj tam zmiennej.
 
-`npm run steve` tych ograniczeń nie ma – sam ustawia sieć i adresy.
+`npm run steve` ma własną konfigurację sieci (kontener dołącza do sieci SteVe).
 
 ## Dobre praktyki
 

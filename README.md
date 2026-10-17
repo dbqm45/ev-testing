@@ -69,7 +69,10 @@ npm run scenarios     # biblioteka scenariuszy
 ```
 
 To samo bez npm: `./run.sh demo`, `./run.sh demo --buggy`, `make demo`, `make demo-buggy`.
-Dowolna komenda CLI: `./run.sh evtest <komenda>` (np. `./run.sh evtest run -f examples/release.yaml`).
+Dowolna komenda CLI: `./run.sh evtest <komenda>` albo `npm run evtest -- <komenda>`
+(np. `./run.sh evtest run -f my-cpms.yaml`). W trybie Docker zmienne `CPMS_*`, `STEVE_*`,
+`EVTEST_*` trafiają do kontenera, a `localhost` w adresach wskazuje na Twój komputer –
+szczegóły w [docs/connecting-cpms.md](docs/connecting-cpms.md).
 `package.json` zawiera tylko skróty – projekt nie ma zależności Node.
 
 W trakcie testów widać linię postępu odświeżaną co sekundę:

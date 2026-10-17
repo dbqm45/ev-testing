@@ -11,6 +11,7 @@
     "test": "bash ./run.sh test",
     "build": "bash ./run.sh build",
     "steve": "bash ./run.sh steve",
-    "steve:down": "bash ./run.sh steve-down"
+    "steve:down": "bash ./run.sh steve-down",
+    "evtest": "bash ./run.sh evtest"
   }
 }

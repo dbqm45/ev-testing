@@ -69,3 +69,13 @@ jobs:
               bash:3.2 bash ./run.sh $c
             echo "::endgroup::"
           done
+      - name: run.sh forwards CPMS_* variables only
+        run: |
+          out=$(docker run --rm -v "$PWD:/w" -v /tmp/stub:/stub -w /w \
+            -e PATH=/stub:/usr/local/bin:/usr/bin:/bin -e EVTEST_RUNNER=docker \
+            -e CPMS_URL=ws://localhost:9000/ocpp -e OTHER_VAR=1 \
+            bash:3.2 bash ./run.sh evtest version)
+          echo "$out"
+          echo "$out" | grep -q -- "-e CPMS_URL"
+          echo "$out" | grep -q -- "EVTEST_HOST_ALIAS=host.docker.internal"
+          ! echo "$out" | grep -q OTHER_VAR
