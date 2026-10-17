@@ -123,6 +123,9 @@ floty.
 Mock zostaje domyślnym celem `demo`, `smoke` i testów w CI; SteVe ma osobny workflow
 (`.github/workflows/steve.yml`, uruchamiany ręcznie i co tydzień).
 
+Pełny opis – czym jest SteVe, jaką rolę pełni w projekcie, jak z nim pracować i jak czytać
+wyniki: [docs/steve.md](docs/steve.md).
+
 ## Definicja testu
 
 ```yaml

@@ -84,7 +84,8 @@ target:
       concurrency: 20
 ```
 
-Wynik każdego kroku jest sprawdzeniem w scenariuszu `fleet_bootstrap`.
+Wynik każdego kroku jest sprawdzeniem w scenariuszu `fleet_bootstrap`. Kompletny przykład
+(prawdziwy CPMS SteVe): `examples/steve.yaml`, opis w [steve.md](steve.md).
 
 ## Scenariusz
 
