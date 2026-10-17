@@ -229,4 +229,6 @@ deadlock SteVe czerwieniłby niezwiązane zmiany.
 3. `target.commands` na wasze API (zmienne: `.ChargerID`, `.ChargerTag`, `.ConnectorID`,
    `.TransactionID`), z `fail_if`, jeśli API zwraca HTTP 200 również przy odmowie.
 
-Pełna referencja pól: [scenarios.md](scenarios.md).
+Pełny przewodnik po podłączaniu innego CPMS (pytania do zespołu CPMS, konfiguracja krok po
+kroku, diagnostyka): [connecting-cpms.md](connecting-cpms.md). Referencja pól:
+[scenarios.md](scenarios.md).
