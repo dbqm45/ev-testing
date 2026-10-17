@@ -1,0 +1,45 @@
+# SteVe OCPP 1.6 Central System for testing evtest against a real CPMS.
+#   docker compose -f deploy/steve/docker-compose.yml up -d --build
+#   web UI: http://localhost:8180/steve/manager  (admin / 1234)
+name: evtest-steve
+
+services:
+  db:
+    build: { context: ., target: db }
+    image: evtest-steve-db:3.14.1
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: stevedb
+      MARIADB_USER: steve
+      MARIADB_PASSWORD: changeme
+      TZ: "+00:00"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    volumes:
+      - steve-db:/var/lib/mysql
+
+  steve:
+    build: { context: ., target: app }
+    image: evtest-steve:3.14.1
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DB_IP: db
+      # Accept every charge point id: evtest fleets use generated ids.
+      AUTO_REGISTER_UNKNOWN_STATIONS: "true"
+      # Enables the REST API (HTTP Basic, user admin, this password).
+      WEBAPI_VALUE: evtest
+    ports:
+      - "8180:8180"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8180'"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+
+volumes:
+  steve-db:

@@ -104,3 +104,18 @@ func TestRemoteStartAndFault(t *testing.T) {
 	c.ClearFault()
 	waitFor(t, "available after clear", 3*time.Second, func() bool { return c.HasStatus("Available") && !c.Faulted() })
 }
+
+// A CPMS initiated reset must count as a reconnect (regression found while
+// testing against SteVe).
+func TestRemoteResetReconnects(t *testing.T) {
+	c, srv := newTestCharger(t)
+	start := time.Now()
+	resp, err := http.Post(srv.URL+"/api/chargers/CP1/reset", "application/json", strings.NewReader(`{"type":"Soft"}`))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("reset: %v %v", err, resp)
+	}
+	waitFor(t, "reconnected event", 10*time.Second, func() bool { return c.HasEvent("reconnected", start) })
+	if !c.HasEvent("reboot", start) {
+		t.Fatal("reboot not recorded")
+	}
+}

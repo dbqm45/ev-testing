@@ -58,9 +58,8 @@ func newRunID() string {
 	return "evt" + strconv.FormatInt(time.Now().Unix()%1_000_000_000, 36) + strconv.Itoa(rand.IntN(100))
 }
 
-// Run executes a definition and returns its result. Errors are returned for
-// setup problems only; test failures are reported in the result.
-func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, error) {
+// newEngine resolves the scenarios and builds the (not yet connected) fleet.
+func newEngine(def *Definition, opts Options) (*Engine, []Scenario, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -69,7 +68,7 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 	}
 	scenarios, err := def.Resolve()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(opts.Only) > 0 {
 		var filtered []Scenario
@@ -82,7 +81,7 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 			}
 		}
 		if len(filtered) == 0 {
-			return nil, fmt.Errorf("--only %v matched no scenario", opts.Only)
+			return nil, nil, fmt.Errorf("--only %v matched no scenario", opts.Only)
 		}
 		scenarios = filtered
 	}
@@ -96,8 +95,19 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 	e.fleet, err = fleet.New(def.Fleet, fleet.Target{URL: def.Target.URL, Protocol: def.Target.Protocol, Headers: def.Target.Headers},
 		e.hub, e.runID, def.Settings.Seed, opts.Tracer)
 	if err != nil {
+		return nil, nil, err
+	}
+	return e, scenarios, nil
+}
+
+// Run executes a definition and returns its result. Errors are returned for
+// setup problems only; test failures are reported in the result.
+func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, error) {
+	e, scenarios, err := newEngine(def, opts)
+	if err != nil {
 		return nil, err
 	}
+	opts = e.opts
 	if opts.MetricsAddr != "" {
 		stop, err := e.serveMetrics(opts.MetricsAddr)
 		if err != nil {
@@ -113,7 +123,8 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 	}
 	e.progress("▶ %s — %d virtual chargers → %s (run %s)\n", def.Name, e.fleet.Size(), def.Target.URL, e.runID)
 
-	boot := e.bootstrap(ctx)
+	provisioning := e.provision(ctx)
+	boot := e.bootstrap(ctx, provisioning)
 	res.Scenarios = append(res.Scenarios, boot)
 	fleetDown := e.fleet.OnlineRatio(nil) == 0
 
@@ -167,7 +178,7 @@ func (e *Engine) serveMetrics(addr string) (func(), error) {
 	return func() { srv.Close() }, nil
 }
 
-func (e *Engine) bootstrap(ctx context.Context) *report.ScenarioResult {
+func (e *Engine) bootstrap(ctx context.Context, provisioning []report.Check) *report.ScenarioResult {
 	sr := &report.ScenarioResult{Name: "fleet_bootstrap", ID: "BOOT-001", Category: "Core",
 		Description: "All chargers connect, send BootNotification and StatusNotification and are accepted.", StartedAt: time.Now()}
 	e.index = 1
@@ -190,8 +201,15 @@ func (e *Engine) bootstrap(ctx context.Context) *report.ScenarioResult {
 		check.Status = report.Fail
 		check.Samples = e.samples(e.offline(e.fleet.Chargers), sr.StartedAt)
 	}
+	sr.Checks = append(sr.Checks, provisioning...)
 	sr.Checks = append(sr.Checks, check)
-	sr.Checks = append(sr.Checks, EvaluateThresholds(e.def.Thresholds, sr.Metrics)...)
+	thresholdChecks := EvaluateThresholds(e.def.Thresholds, sr.Metrics)
+	for i := range thresholdChecks {
+		if thresholdChecks[i].Status == report.Fail {
+			thresholdChecks[i].Samples = e.samples(e.suspects(sr.StartedAt), sr.StartedAt)
+		}
+	}
+	sr.Checks = append(sr.Checks, thresholdChecks...)
 	sr.DurationSec = took.Round(10 * time.Millisecond).Seconds()
 	e.printChecks(sr)
 	return sr

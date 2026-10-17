@@ -1,0 +1,35 @@
+name: SteVe
+
+# Runs evtest against SteVe, a real open-source OCPP 1.6 CPMS. Not part of
+# the PR checks: building SteVe takes several minutes, and SteVe itself has
+# an intermittent database deadlock when many new stations register at once
+# (reported in fleet_bootstrap), which should not block unrelated PRs.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays
+
+jobs:
+  steve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start SteVe
+        run: docker compose -f deploy/steve/docker-compose.yml up -d --build --wait
+      - name: Run evtest against SteVe
+        env:
+          STEVE_HOST: localhost:8180
+        run: go run ./cmd/evtest run -f examples/steve.yaml --report-dir evtest-report
+      - name: SteVe logs
+        if: failure()
+        run: docker compose -f deploy/steve/docker-compose.yml logs steve | tail -200
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evtest-steve-report
+          path: evtest-report/

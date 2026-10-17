@@ -1,5 +1,5 @@
 # Shortcuts for ./run.sh (Go if installed, otherwise Docker).
-.PHONY: demo demo-buggy smoke mock scenarios test build
+.PHONY: demo demo-buggy smoke mock steve steve-down scenarios test build
 
 demo:
 	@bash ./run.sh demo
@@ -9,6 +9,10 @@ smoke:
 	@bash ./run.sh smoke
 mock:
 	@bash ./run.sh mock
+steve:
+	@bash ./run.sh steve
+steve-down:
+	@bash ./run.sh steve-down
 scenarios:
 	@bash ./run.sh evtest scenarios
 test:

@@ -49,16 +49,33 @@ type Target struct {
 	// headers are Go templates with .ChargerID, .IDTag, .ConnectorID,
 	// .TransactionID and any action vars.
 	Commands map[string]HTTPCommand `yaml:"commands"`
+	// Provision runs before the fleet connects, e.g. to register RFID tags
+	// or charge points in the CPMS. Same template variables as commands.
+	Provision []ProvisionStep `yaml:"provision"`
+}
+
+// ProvisionStep is an HTTP request sent once, or once per charger.
+type ProvisionStep struct {
+	Name        string `yaml:"name"`
+	ForEach     string `yaml:"for_each"` // "charger" or "" (once)
+	Concurrency int    `yaml:"concurrency"`
+	HTTPCommand `yaml:",inline"`
 }
 
 // HTTPCommand is a templated HTTP request.
 type HTTPCommand struct {
-	Method       string            `yaml:"method"`
-	URL          string            `yaml:"url"`
-	Body         string            `yaml:"body"`
-	Headers      map[string]string `yaml:"headers"`
-	ExpectStatus []int             `yaml:"expect_status"`
-	Timeout      time.Duration     `yaml:"timeout"`
+	Method  string            `yaml:"method"`
+	URL     string            `yaml:"url"`
+	Body    string            `yaml:"body"`
+	Headers map[string]string `yaml:"headers"`
+	// BasicAuth is "user:password" for HTTP Basic authentication.
+	BasicAuth    string `yaml:"basic_auth"`
+	ExpectStatus []int  `yaml:"expect_status"`
+	// FailIf marks the request as failed when the response body contains
+	// any of these strings. Many CPMS APIs answer HTTP 200 and report the
+	// charger's rejection in the body.
+	FailIf  []string      `yaml:"fail_if"`
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 // Settings tune the engine.
@@ -333,6 +350,14 @@ func (d *Definition) Validate() error {
 	}
 	if d.Target.Protocol != v16.Protocol {
 		return fmt.Errorf("target.protocol %q is not supported yet (supported: %s)", d.Target.Protocol, v16.Protocol)
+	}
+	for i, p := range d.Target.Provision {
+		if p.URL == "" {
+			return fmt.Errorf("target.provision[%d]: url is required", i)
+		}
+		if p.ForEach != "" && p.ForEach != "charger" {
+			return fmt.Errorf("target.provision[%d]: for_each must be \"charger\" or omitted", i)
+		}
 	}
 	if _, err := d.Resolve(); err != nil {
 		return err

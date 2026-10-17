@@ -54,15 +54,37 @@ target:
     remote_start:
       method: POST                       # domyślnie POST gdy jest body, inaczej GET
       url: "https://cpms/api/chargers/{{.ChargerID}}/start"
-      body: '{"connector":{{.ConnectorID}},"idTag":"{{.IDTag}}"}'
-      headers: { Authorization: "Bearer ${CPMS_TOKEN}" }
+      body: '{"connector":{{.ConnectorID}},"idTag":"{{.ChargerTag}}"}'
+      basic_auth: "admin:${CPMS_PASSWORD}"   # albo headers: { Authorization: "Bearer ${CPMS_TOKEN}" }
       expect_status: [200, 202]          # domyślnie 2xx
+      fail_if: ['"response":"Rejected"'] # porażka, gdy odpowiedź zawiera któryś z tekstów
       timeout: 20s
 ```
 
-Zmienne szablonu: `.ChargerID`, `.IDTag`, `.ConnectorID`, `.TransactionID` (aktywna transakcja
-ładowarki), `.Vars.<nazwa>` (z `vars:` akcji). Odpowiedź zawierająca `"status":"Rejected"` jest błędem.
+Zmienne szablonu: `.ChargerID`, `.ChargerTag` (tag RFID ładowarki z `fleet.id_tags`), `.IDTag`
+(z akcji, domyślnie `REMOTE-<id>`), `.ConnectorID`, `.TransactionID` (aktywna transakcja
+ładowarki), `.Vars.<nazwa>` (z `vars:` akcji). Odpowiedź zawierająca `"status":"Rejected"` jest
+zawsze błędem; `fail_if` dodaje własne wzorce – potrzebne, gdy CPMS zwraca HTTP 200 także przy
+odmowie ładowarki (np. SteVe).
 Scenariusze biblioteki deklarują `requires:`; bez odpowiednich komend są pomijane (`SKIP`).
+
+### Przygotowanie CPMS (`provision`)
+
+Żądania wykonywane raz przed połączeniem floty – np. rejestracja tagów RFID albo stacji:
+
+```yaml
+target:
+  provision:
+    - name: register RFID tags
+      for_each: charger          # albo pominięte = jedno żądanie
+      url: http://cpms/api/tags
+      basic_auth: admin:secret
+      body: '{"idTag":"{{.ChargerTag}}"}'
+      expect_status: [201, 409]  # 409 = już istnieje
+      concurrency: 20
+```
+
+Wynik każdego kroku jest sprawdzeniem w scenariuszu `fleet_bootstrap`.
 
 ## Scenariusz
 

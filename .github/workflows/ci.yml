@@ -62,7 +62,7 @@ jobs:
           printf '#!/bin/sh\ncase "$1" in images) echo x;; run) echo "docker $*";; esac\n' > /tmp/stub/docker
           printf '#!/bin/sh\necho Darwin\n' > /tmp/stub/uname
           chmod +x /tmp/stub/*
-          for c in demo "demo --buggy" smoke mock test build help "evtest scenarios"; do
+          for c in demo "demo --buggy" smoke mock steve steve-down test build help "evtest scenarios"; do
             echo "::group::run.sh $c"
             docker run --rm -v "$PWD:/w" -v /tmp/stub:/stub -w /w \
               -e PATH=/stub:/usr/local/bin:/usr/bin:/bin -e EVTEST_RUNNER=docker \

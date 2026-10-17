@@ -92,6 +92,37 @@ CPMS_URL=ws://localhost:9000/ocpp ./evtest run -f examples/smoke.yaml   # termin
 ./evtest compare v1/result.json v2/result.json                    # test różnicowy dwóch przebiegów
 ```
 
+## Testowanie prawdziwego CPMS: SteVe
+
+Oprócz mocka `evtest` ma gotowe środowisko z [SteVe](https://github.com/steve-community/steve)
+– popularnym open-source'owym Central System OCPP 1.6 (MariaDB + SteVe 3.14.1 w Dockerze):
+
+```bash
+npm run steve          # buduje i uruchamia SteVe, potem examples/steve.yaml (20 ładowarek)
+npm run steve:down     # zatrzymuje SteVe i usuwa jego bazę
+```
+
+Wymagany jest Docker. Pierwsze uruchomienie kompiluje SteVe ze źródeł (kilka minut), kolejne
+startują w kilkanaście sekund. Panel SteVe: http://localhost:8180/steve/manager (`admin` / `1234`).
+
+Co robi `examples/steve.yaml`:
+- rejestruje tag RFID każdej ładowarki przez REST API SteVe (`target.provision`),
+- testuje zestaw `conformance-ocpp16` + utratę sieci, reconnect storm, jednoczesne sesje, awarie,
+- komendy zdalne (RemoteStart/Stop, Reset, Unlock) wysyła przez `/api/v1/operations/*`;
+  SteVe zawsze odpowiada HTTP 200, więc odmowę ładowarki wykrywa `fail_if`,
+- `smart_charging_limit` jest pomijany (SKIP): API SteVe wymaga profilu ładowania utworzonego
+  wcześniej w panelu WWW.
+
+**Znaleziony błąd SteVe.** Na świeżej bazie, gdy kilkanaście nowych stacji rejestruje się
+jednocześnie, MariaDB zgłasza deadlock przy zapisie złączy i SteVe odpowiada `InternalError`
+na pierwszy `StatusNotification` (w naszych próbach ok. 2 na 3 uruchomienia). `fleet_bootstrap`
+dostaje wtedy FAIL z osią czasu ładowarki. Przy kolejnym uruchomieniu (stacje już zarejestrowane)
+cały zestaw przechodzi. To przykład błędu, który wychodzi dopiero przy równoczesnym podłączaniu
+floty.
+
+Mock zostaje domyślnym celem `demo`, `smoke` i testów w CI; SteVe ma osobny workflow
+(`.github/workflows/steve.yml`, uruchamiany ręcznie i co tydzień).
+
 ## Definicja testu
 
 ```yaml

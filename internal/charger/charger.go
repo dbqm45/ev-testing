@@ -148,6 +148,9 @@ func (c *Charger) lifetime() context.Context {
 // ID returns the charge point identity.
 func (c *Charger) ID() string { return c.opts.ID }
 
+// IDTag returns the RFID tag the charger presents for local sessions.
+func (c *Charger) IDTag() string { return c.opts.IDTag }
+
 // Profile returns the effective profile.
 func (c *Charger) Profile() Profile { return c.p }
 
@@ -710,7 +713,9 @@ func (c *Charger) Reboot(kind string) {
 	case c.rebootCh <- c.p.BootDelay:
 	default:
 	}
-	c.setState(StateRebooting)
+	// The state switches to rebooting once the connection is down (in Run);
+	// changing it here would hide that the charger was online, so the
+	// reconnect after the reboot would not be recognised and measured.
 	c.drop("reboot (" + kind + ")")
 }
 

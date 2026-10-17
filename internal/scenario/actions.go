@@ -367,6 +367,7 @@ func (r *run) expect(ctx context.Context, a Action) {
 
 type commandVars struct {
 	ChargerID     string
+	ChargerTag    string // the charger's own RFID tag (fleet.id_tags)
 	IDTag         string
 	ConnectorID   int
 	TransactionID int
@@ -403,7 +404,7 @@ func (r *run) perChargerHTTP(ctx context.Context, a Action, targets []*charger.C
 		if i > 0 && gap > 0 && !sleepUntil(ctx, time.Now().Add(gap)) {
 			break
 		}
-		vars := commandVars{ChargerID: c.ID(), IDTag: a.IDTag, ConnectorID: a.Connector, Vars: a.Vars}
+		vars := commandVars{ChargerID: c.ID(), ChargerTag: c.IDTag(), IDTag: a.IDTag, ConnectorID: a.Connector, Vars: a.Vars}
 		if vars.IDTag == "" {
 			vars.IDTag = "REMOTE-" + c.ID()
 		}
@@ -526,6 +527,10 @@ func (e *Engine) doHTTP(ctx context.Context, cmd *HTTPCommand, vars commandVars)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if cmd.BasicAuth != "" {
+		user, pass, _ := strings.Cut(cmd.BasicAuth, ":")
+		req.SetBasicAuth(user, pass)
+	}
 	for k, v := range cmd.Headers {
 		hv, err := render("header", v, vars)
 		if err != nil {
@@ -538,18 +543,27 @@ func (e *Engine) doHTTP(ctx context.Context, cmd *HTTPCommand, vars commandVars)
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	excerpt := strings.TrimSpace(string(respBody))
+	if len(excerpt) > 400 {
+		excerpt = excerpt[:400] + "…"
+	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if len(cmd.ExpectStatus) > 0 {
 		ok = slices.Contains(cmd.ExpectStatus, resp.StatusCode)
 	}
 	if !ok {
-		return fmt.Errorf("%s %s → HTTP %d: %s", method, url, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("%s %s → HTTP %d: %s", method, url, resp.StatusCode, excerpt)
 	}
 	// Central System commands usually echo the charger's answer; treat an
 	// explicit rejection as a failure too.
 	if bytes.Contains(respBody, []byte(`"status":"Rejected"`)) {
-		return fmt.Errorf("%s %s → charger rejected the command: %s", method, url, strings.TrimSpace(string(respBody)))
+		return fmt.Errorf("%s %s → charger rejected the command: %s", method, url, excerpt)
+	}
+	for _, bad := range cmd.FailIf {
+		if bad != "" && bytes.Contains(respBody, []byte(bad)) {
+			return fmt.Errorf("%s %s → response contains %q: %s", method, url, bad, excerpt)
+		}
 	}
 	return nil
 }

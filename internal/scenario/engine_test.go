@@ -19,6 +19,7 @@ target:
   commands:
     remote_start: { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-start", body: '{"idTag":"{{.IDTag}}"}' }
     remote_stop:  { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-stop", body: '{"transactionId":{{.TransactionID}}}' }
+    reset:        { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/reset", body: '{"type":"Soft"}' }
 fleet:
   chargers: 12
   models: [{ profile: generic-ac-22 }, { profile: generic-dc-50 }]
@@ -34,6 +35,7 @@ scenarios:
   - use: unknown_action
   - use: remote_start_stop
     params: { stop_after: 4s }
+  - use: remote_reset
   - use: network_loss
     params: { outage: 3s, recovery: 30s }
   - use: hardware_fault
