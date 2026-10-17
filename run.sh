@@ -44,7 +44,9 @@ docker_run() {
   if [ -t 0 ] && [ -t 1 ]; then tty=(-it); fi
   local user=()
   if [ "$(uname -s)" = Linux ]; then user=(--user "$(id -u):$(id -g)"); fi
-  MSYS_NO_PATHCONV=1 docker run --rm "${tty[@]}" "${user[@]}" -v "$host_dir:/work" -w /work "${extra[@]}" "$@"
+  # ${a[@]+"${a[@]}"} keeps empty arrays working under `set -u` in bash 3.2 (macOS).
+  MSYS_NO_PATHCONV=1 docker run --rm ${tty[@]+"${tty[@]}"} ${user[@]+"${user[@]}"} \
+    -v "$host_dir:/work" -w /work ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # evtest <args...>: run the CLI with the selected runner.

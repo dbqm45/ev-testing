@@ -49,3 +49,23 @@ jobs:
         run: |
           echo "### evtest" >> "$GITHUB_STEP_SUMMARY"
           echo "Report: download the \`evtest-report\` artifact (report.html, junit.xml, result.json)." >> "$GITHUB_STEP_SUMMARY"
+
+  # run.sh must keep working with bash 3.2, the default shell on macOS.
+  # docker and uname are stubbed: this checks the script, not Docker.
+  run-sh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run.sh under bash 3.2
+        run: |
+          mkdir -p /tmp/stub
+          printf '#!/bin/sh\ncase "$1" in images) echo x;; run) echo "docker $*";; esac\n' > /tmp/stub/docker
+          printf '#!/bin/sh\necho Darwin\n' > /tmp/stub/uname
+          chmod +x /tmp/stub/*
+          for c in demo "demo --buggy" smoke mock test build help "evtest scenarios"; do
+            echo "::group::run.sh $c"
+            docker run --rm -v "$PWD:/w" -v /tmp/stub:/stub -w /w \
+              -e PATH=/stub:/usr/local/bin:/usr/bin:/bin -e EVTEST_RUNNER=docker \
+              bash:3.2 bash ./run.sh $c
+            echo "::endgroup::"
+          done
