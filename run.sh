@@ -8,7 +8,7 @@
 #   ./run.sh mock              start the mock CPMS on :9000
 #   ./run.sh steve             start SteVe (real open-source CPMS) in Docker and test it
 #   ./run.sh steve-down        stop SteVe and delete its database
-#   ./run.sh evtest <args>     any evtest command, e.g. ./run.sh evtest scenarios
+#   ./run.sh evtest <args>     any evtest command, e.g. ./run.sh evtest run -f my-cpms.yaml
 #   ./run.sh test              go test ./...
 #   ./run.sh build             build ./bin/evtest (Go) or the evtest:local image (Docker)
 set -euo pipefail
@@ -36,6 +36,16 @@ docker_image() {
   docker build -q -t "$IMAGE" . >/dev/null
 }
 
+# env_args prints "-e NAME" pairs for the variables passed into containers:
+# CPMS_*, STEVE_*, EVTEST_* and any names listed in EVTEST_ENV.
+env_args() {
+  local name
+  for name in $(env | grep -E '^(CPMS|STEVE|EVTEST)_[A-Za-z0-9_]*=' | cut -d= -f1) ${EVTEST_ENV:-}; do
+    case "$name" in EVTEST_RUNNER|EVTEST_REBUILD|EVTEST_ENV) continue ;; esac
+    printf '%s\n' -e "$name"
+  done
+}
+
 # docker_run <extra docker args...> -- <command...>
 docker_run() {
   local extra=()
@@ -46,9 +56,11 @@ docker_run() {
   if [ -t 0 ] && [ -t 1 ]; then tty=(-it); fi
   local user=()
   if [ "$(uname -s)" = Linux ]; then user=(--user "$(id -u):$(id -g)"); fi
+  local envs=() line
+  while IFS= read -r line; do envs+=("$line"); done < <(env_args)
   # ${a[@]+"${a[@]}"} keeps empty arrays working under `set -u` in bash 3.2 (macOS).
   MSYS_NO_PATHCONV=1 docker run --rm ${tty[@]+"${tty[@]}"} ${user[@]+"${user[@]}"} \
-    -v "$host_dir:/work" -w /work ${extra[@]+"${extra[@]}"} "$@"
+    -v "$host_dir:/work" -w /work ${envs[@]+"${envs[@]}"} ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # evtest <args...>: run the CLI with the selected runner.
@@ -57,7 +69,11 @@ evtest() {
     go run ./cmd/evtest "$@"
   else
     docker_image
-    docker_run -- "$IMAGE" "$@"
+    # In the container localhost is the container itself: evtest rewrites
+    # localhost URLs of the test definition to the host (EVTEST_HOST_ALIAS=""
+    # disables it).
+    docker_run --add-host=host.docker.internal:host-gateway \
+      -e "EVTEST_HOST_ALIAS=${EVTEST_HOST_ALIAS-host.docker.internal}" -- "$IMAGE" "$@"
   fi
 }
 

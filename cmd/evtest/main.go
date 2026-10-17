@@ -147,6 +147,13 @@ func (rf *runFlags) load() (*scenario.Definition, error) {
 		return nil, fmt.Errorf("%s: %w", rf.file, err)
 	}
 	rf.apply(def)
+	// Set by run.sh when evtest runs in Docker: localhost is the container
+	// there, so a CPMS on the host is reached through this alias instead.
+	if alias := os.Getenv("EVTEST_HOST_ALIAS"); alias != "" {
+		if n := def.RewriteLocalhost(alias); n > 0 {
+			fmt.Fprintf(os.Stderr, "note: evtest runs in a container, %d localhost URL(s) now point to %s\n", n, alias)
+		}
+	}
 	return def, nil
 }
 
