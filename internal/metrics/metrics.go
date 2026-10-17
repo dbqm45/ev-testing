@@ -160,6 +160,9 @@ func (c *Collector) counter(name string) *atomic.Int64 {
 	return v
 }
 
+// Counter returns the current value of a named counter.
+func (c *Collector) Counter(name string) int64 { return c.counter(name).Load() }
+
 // CallDone records the outcome of a request sent by a charger.
 func (c *Collector) CallDone(action string, d time.Duration, o Outcome) {
 	a := c.action(action)

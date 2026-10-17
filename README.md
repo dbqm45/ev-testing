@@ -57,24 +57,40 @@ silent_network_loss · reconnect time (max)
 
 ## Szybki start
 
+Wymagany jest **Docker albo Go 1.24+**. Skrypt sam wybierze, co jest dostępne (wymuszenie:
+`EVTEST_RUNNER=docker` lub `go`).
+
 ```bash
-go build -o evtest ./cmd/evtest
-
-# 1. Demo end-to-end (mock CPMS w procesie, 50 ładowarek, ~2 min)
-./evtest demo              # → PASS
-./evtest demo --buggy      # → FAIL: wolny StopTransaction + odrzucany reconnect
-./evtest compare evtest-report/result.json other/result.json   # różnice v1 vs v2
-
-# 2. Własny CPMS (albo mock w osobnym terminalu)
-./evtest mock-cpms --addr :9000
-CPMS_URL=ws://localhost:9000/ocpp ./evtest run -f examples/smoke.yaml
-
-# 3. Biblioteka scenariuszy
-./evtest scenarios
-./evtest scenarios -suite conformance-ocpp16
+npm run demo          # demo end-to-end: mock CPMS + 50 wirtualnych ładowarek → PASS (~2 min)
+npm run demo:buggy    # to samo przeciw wadliwemu CPMS → FAIL z osiami czasu
+npm run smoke         # mock CPMS + examples/smoke.yaml
+npm run mock          # sam mock CPMS na :9000 (dla własnych testów)
+npm run scenarios     # biblioteka scenariuszy
 ```
 
-Docker: `docker compose up --build --abort-on-container-exit evtest`.
+To samo bez npm: `./run.sh demo`, `./run.sh demo --buggy`, `make demo`, `make demo-buggy`.
+Dowolna komenda CLI: `./run.sh evtest <komenda>` (np. `./run.sh evtest run -f examples/release.yaml`).
+`package.json` zawiera tylko skróty – projekt nie ma zależności Node.
+
+W trakcie testów widać linię postępu odświeżaną co sekundę:
+
+```
+Total  53% │ [4/9] charging_session  ████░░░░░░░░░░  32% 0:12/~0:38 │ online 50/50 · charging 25 · faulted 0 · msgs 1.2k
+```
+
+`Total` to postęp całego przebiegu, dalej numer i postęp bieżącego scenariusza oraz stan floty.
+Czas scenariusza to górne oszacowanie – scenariusz kończy się wcześniej, gdy wszystkie oczekiwania
+są spełnione. Poza terminalem (CI, przekierowanie do pliku) status jest wypisywany co 10 s;
+`EVTEST_PLAIN=1` wymusza ten tryb. Raport po każdym przebiegu: `evtest-report/report.html`.
+
+Ręcznie (z Go):
+
+```bash
+go build -o evtest ./cmd/evtest
+./evtest mock-cpms --addr :9000                                   # terminal 1
+CPMS_URL=ws://localhost:9000/ocpp ./evtest run -f examples/smoke.yaml   # terminal 2
+./evtest compare v1/result.json v2/result.json                    # test różnicowy dwóch przebiegów
+```
 
 ## Definicja testu
 

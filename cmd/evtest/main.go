@@ -29,6 +29,7 @@ import (
 	"github.com/dbqm45/ev-testing/internal/report"
 	"github.com/dbqm45/ev-testing/internal/scenario"
 	"github.com/dbqm45/ev-testing/internal/units"
+	"golang.org/x/term"
 )
 
 // Exit codes.
@@ -163,6 +164,7 @@ func (rf *runFlags) apply(def *scenario.Definition) {
 
 func (rf *runFlags) options() (scenario.Options, func(), error) {
 	opts := scenario.Options{Logger: newLogger(rf.verbose), Progress: os.Stdout, MetricsAddr: rf.metricsAddr}
+	opts.Live, opts.Width = terminal()
 	if rf.quiet {
 		opts.Progress = nil
 	}
@@ -179,6 +181,22 @@ func (rf *runFlags) options() (scenario.Options, func(), error) {
 		cleanup = func() { t.Close() }
 	}
 	return opts, cleanup, nil
+}
+
+// terminal reports whether stdout is an interactive terminal (live progress
+// bar) and how wide it is. EVTEST_PLAIN=1 forces plain, log friendly output.
+func terminal() (bool, func() int) {
+	fd := int(os.Stdout.Fd())
+	if os.Getenv("EVTEST_PLAIN") != "" || !term.IsTerminal(fd) {
+		return false, nil
+	}
+	return true, func() int {
+		w, _, err := term.GetSize(fd)
+		if err != nil || w <= 0 {
+			return 100
+		}
+		return w
+	}
 }
 
 func writeReports(dir string, res *report.Result) error {

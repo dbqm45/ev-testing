@@ -1,0 +1,5 @@
+.git
+bin
+evtest-report
+node_modules
+*.jsonl

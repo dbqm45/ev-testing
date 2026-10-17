@@ -86,7 +86,8 @@ func cmdDemo(ctx context.Context, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	res, err := scenario.Run(ctx, def, scenario.Options{Progress: os.Stdout, Logger: newLogger(false)})
+	live, width := terminal()
+	res, err := scenario.Run(ctx, def, scenario.Options{Progress: os.Stdout, Logger: newLogger(false), Live: live, Width: width})
 	if err != nil {
 		return fail(err)
 	}

@@ -26,6 +26,11 @@ type Options struct {
 	Logger *slog.Logger
 	// Progress receives human readable progress lines (nil = silent).
 	Progress io.Writer
+	// Live redraws a status line with a progress bar in place; use it when
+	// Progress is a terminal. Otherwise the status is printed every 10s.
+	Live bool
+	// Width returns the terminal width so the live status line never wraps.
+	Width func() int
 	// MetricsAddr exposes live Prometheus metrics (e.g. ":9464").
 	MetricsAddr string
 	// Tracer records every OCPP frame.
@@ -41,6 +46,12 @@ type Engine struct {
 	hub   *metrics.Hub
 	fleet *fleet.Fleet
 	runID string
+	out   *output
+	index int // 1-based number of the scenario in progress
+	total int // number of scenarios including the bootstrap
+	// estimates[i] is the expected length of scenario i+1 (bootstrap first),
+	// used for the overall progress percentage.
+	estimates []time.Duration
 }
 
 func newRunID() string {
@@ -76,7 +87,12 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 		scenarios = filtered
 	}
 
-	e := &Engine{def: def, opts: opts, hub: metrics.NewHub(), runID: newRunID()}
+	e := &Engine{def: def, opts: opts, hub: metrics.NewHub(), runID: newRunID(),
+		out: &output{w: opts.Progress, live: opts.Live, width: opts.Width}, total: len(scenarios) + 1}
+	e.estimates = append(e.estimates, def.Fleet.RampUp+5*time.Second)
+	for _, sc := range scenarios {
+		e.estimates = append(e.estimates, e.estimateDuration(sc))
+	}
 	e.fleet, err = fleet.New(def.Fleet, fleet.Target{URL: def.Target.URL, Protocol: def.Target.Protocol, Headers: def.Target.Headers},
 		e.hub, e.runID, def.Settings.Seed, opts.Tracer)
 	if err != nil {
@@ -111,6 +127,7 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 					Message: "not executed: no charger could connect to the CPMS"}}})
 			continue
 		}
+		e.index++
 		res.Scenarios = append(res.Scenarios, e.runScenario(ctx, sc))
 	}
 	e.fleet.Stop()
@@ -121,7 +138,7 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 }
 
 func (e *Engine) progress(format string, args ...any) {
-	fmt.Fprintf(e.opts.Progress, format, args...)
+	e.out.printf(format, args...)
 }
 
 func (e *Engine) serveMetrics(addr string) (func(), error) {
@@ -153,11 +170,14 @@ func (e *Engine) serveMetrics(addr string) (func(), error) {
 func (e *Engine) bootstrap(ctx context.Context) *report.ScenarioResult {
 	sr := &report.ScenarioResult{Name: "fleet_bootstrap", ID: "BOOT-001", Category: "Core",
 		Description: "All chargers connect, send BootNotification and StatusNotification and are accepted.", StartedAt: time.Now()}
-	e.progress("\n▶ fleet_bootstrap\n")
+	e.index = 1
+	e.progress("\n▶ [1/%d] fleet_bootstrap\n", e.total)
 	e.hub.BeginScope()
 	e.fleet.Start(ctx)
 	want := e.def.Settings.StartupOnline.Fraction()
+	stop := e.watch(ctx, "connecting fleet", 0, func() float64 { return e.fleet.OnlineRatio(nil) / want })
 	ok := e.fleet.WaitOnline(ctx, want, e.def.Settings.StartupTimeout+e.def.Fleet.RampUp)
+	stop()
 	took := time.Since(sr.StartedAt)
 	// Give StatusNotifications a moment to complete.
 	time.Sleep(500 * time.Millisecond)
@@ -189,19 +209,27 @@ func (e *Engine) offline(list []*charger.Charger) []*charger.Charger {
 
 func (e *Engine) printChecks(sr *report.ScenarioResult) {
 	for _, c := range sr.Checks {
-		icon := map[report.Status]string{report.Pass: "✓", report.Fail: "✗", report.Warn: "!", report.Error: "✗", report.Skip: "-"}[c.Status]
-		line := fmt.Sprintf("  %s %s", icon, c.Name)
-		if c.Actual != "" {
-			line += ": " + c.Actual
-		}
-		if c.Expected != "" && c.Status != report.Pass {
-			line += " (expected " + c.Expected + ")"
-		}
-		if c.Message != "" && c.Status != report.Pass {
-			line += " — " + c.Message
-		}
-		e.progress("%s\n", line)
+		e.printCheck(c)
 	}
+	e.printSummary(sr)
+}
+
+func (e *Engine) printCheck(c report.Check) {
+	icon := map[report.Status]string{report.Pass: "✓", report.Fail: "✗", report.Warn: "!", report.Error: "✗", report.Skip: "-"}[c.Status]
+	line := fmt.Sprintf("  %s %s", icon, c.Name)
+	if c.Actual != "" {
+		line += ": " + c.Actual
+	}
+	if c.Expected != "" && c.Status != report.Pass {
+		line += " (expected " + c.Expected + ")"
+	}
+	if c.Message != "" && c.Status != report.Pass {
+		line += " — " + c.Message
+	}
+	e.progress("%s\n", line)
+}
+
+func (e *Engine) printSummary(sr *report.ScenarioResult) {
 	e.progress("  → %s (%.1fs)\n", report.ScenarioStatus(sr.Checks), sr.DurationSec)
 }
 
@@ -221,6 +249,7 @@ func (r *run) addCheck(c report.Check) {
 	r.mu.Lock()
 	r.checks = append(r.checks, c)
 	r.mu.Unlock()
+	r.e.printCheck(c) // expectations are reported as soon as they resolve
 }
 
 func (r *run) logf(format string, args ...any) {
@@ -242,7 +271,7 @@ func (e *Engine) missingCommands(sc Scenario) []string {
 
 func (e *Engine) runScenario(ctx context.Context, sc Scenario) *report.ScenarioResult {
 	sr := &report.ScenarioResult{Name: sc.Name, ID: sc.ID, Category: sc.Category, Description: sc.Description, StartedAt: time.Now()}
-	e.progress("\n▶ %s", sc.Name)
+	e.progress("\n▶ [%d/%d] %s", e.index, e.total, sc.Name)
 	if sc.Category != "" {
 		e.progress(" [%s]", sc.Category)
 	}
@@ -256,6 +285,7 @@ func (e *Engine) runScenario(ctx context.Context, sc Scenario) *report.ScenarioR
 
 	r := &run{e: e, sc: sc, start: time.Now(), groups: map[string][]*charger.Charger{}}
 	e.hub.BeginScope()
+	stop := e.watch(ctx, sc.Name, e.estimateDuration(sc), nil)
 	for _, a := range sc.Actions {
 		r.wg.Add(1)
 		go func(a Action) {
@@ -284,16 +314,22 @@ func (e *Engine) runScenario(ctx context.Context, sc Scenario) *report.ScenarioR
 		}
 	}
 	sr.Checks = append(sr.Checks, thresholdChecks...)
+	for _, c := range thresholdChecks {
+		e.printCheck(c)
+	}
 	isolation := *e.def.Settings.Isolation
 	if sc.Isolation != nil {
 		isolation = *sc.Isolation
 	}
 	if isolation && ctx.Err() == nil {
-		sr.Checks = append(sr.Checks, e.recover(ctx, r))
+		rc := e.recover(ctx, r)
+		sr.Checks = append(sr.Checks, rc)
+		e.printCheck(rc)
 	}
+	stop()
 	sr.Log = r.log
 	sr.DurationSec = time.Since(sr.StartedAt).Round(10 * time.Millisecond).Seconds()
-	e.printChecks(sr)
+	e.printSummary(sr)
 	return sr
 }
 

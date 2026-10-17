@@ -1,3 +1,5 @@
 /evtest
 /evtest-report/
 *.jsonl
+/bin/
+node_modules/

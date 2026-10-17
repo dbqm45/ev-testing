@@ -1,0 +1,14 @@
+{
+  "name": "ev-testing",
+  "private": true,
+  "description": "npm shortcuts for evtest (a Go project, no Node dependencies). Runs with Go if installed, otherwise Docker.",
+  "scripts": {
+    "demo": "bash ./run.sh demo",
+    "demo:buggy": "bash ./run.sh demo --buggy",
+    "smoke": "bash ./run.sh smoke",
+    "mock": "bash ./run.sh mock",
+    "scenarios": "bash ./run.sh evtest scenarios",
+    "test": "bash ./run.sh test",
+    "build": "bash ./run.sh build"
+  }
+}
