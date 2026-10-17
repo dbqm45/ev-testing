@@ -3,6 +3,43 @@
 Ten dokument opisuje, jak testy łączą się z CPMS i jak podłączyć dowolny CPMS – także
 customowe rozwiązanie organizacji, o którym na starcie niewiele wiadomo.
 
+## Szybka ścieżka
+
+### 1. Sprawdź, że wszystko działa – na mocku
+
+Mock CPMS działa na Twoim komputerze, a `evtest` łączy się z nim tak, jak połączy się z Twoim
+CPMS. Dwa terminale w katalogu repozytorium:
+
+```bash
+# terminal 1 – mock CPMS (zostaw uruchomiony, Ctrl+C go zatrzymuje)
+npm run mock
+
+# terminal 2 – testy
+CPMS_URL=ws://localhost:9000/ocpp npm run evtest -- run -f examples/smoke.yaml
+```
+
+Oczekiwany wynik: informacja `note: … localhost URL(s) now point to host.docker.internal`
+(przy uruchomieniu przez Dockera), 5 scenariuszy PASS w ok. minutę i raport w
+`evtest-report/report.html`. W trakcie testu podłączone ładowarki widać na
+http://localhost:9000/api/chargers.
+
+### 2. Podłącz własny CPMS
+
+1. **Zbierz informacje o CPMS** – odpowiedzi na pytania z sekcji
+   [Co trzeba ustalić o swoim CPMS](#co-trzeba-ustalić-o-swoim-cpms) (endpoint OCPP, wersja OCPP,
+   rejestracja stacji, uwierzytelnianie, tagi RFID, API).
+2. **Utwórz `my-cpms.yaml`** z [minimalnej konfiguracji](#1-zacznij-od-minimum--sam-kanał-ocpp)
+   (sam kanał OCPP, mała flota, zestaw `smoke`).
+3. **Uruchom test:**
+   ```bash
+   CPMS_URL=wss://cpms-staging.twoja-firma/ocpp/{id} npm run evtest -- run -f my-cpms.yaml --chargers 5
+   ```
+4. **Rozbudowuj, gdy `fleet_bootstrap` przechodzi:** tagi RFID, komendy zdalne przez API, zestaw
+   `conformance-ocpp16`, scenariusze chaosu i progi (kroki 2–5 poniżej).
+
+> Testuj środowisko testowe/staging, nie produkcję – scenariusze celowo wywołują awarie i setki
+> sesji.
+
 ## Jak testy łączą się z CPMS
 
 `evtest` **udaje fizyczne ładowarki**. Każda wirtualna ładowarka otwiera połączenie WebSocket do
@@ -77,14 +114,15 @@ utrzymuje). Kolumna „Bez tego” mówi, co się stanie, jeśli odpowiedzi nie 
 
 ### 1. Zacznij od minimum – sam kanał OCPP
 
-Najmniejsza działająca konfiguracja – bez API, bez komend zdalnych:
+Najmniejsza działająca konfiguracja – bez API, bez komend zdalnych. Adres CPMS bierze ze zmiennej
+`CPMS_URL` (jak w szybkiej ścieżce), a bez niej używa wpisanego adresu:
 
 ```yaml
 # my-cpms.yaml
 name: "Mój CPMS – smoke"
 
 target:
-  url: wss://cpms-staging.firma.pl/ocpp/{id}
+  url: ${CPMS_URL:-wss://cpms-staging.firma.pl/ocpp/{id}}
   version: "staging"                 # wersja CPMS widoczna w raportach i w compare
 
 fleet:
