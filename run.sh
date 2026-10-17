@@ -6,6 +6,8 @@
 #   ./run.sh demo --buggy      the same against a degraded CPMS (expect FAIL)
 #   ./run.sh smoke             mock CPMS + examples/smoke.yaml
 #   ./run.sh mock              start the mock CPMS on :9000
+#   ./run.sh steve             start SteVe (real open-source CPMS) in Docker and test it
+#   ./run.sh steve-down        stop SteVe and delete its database
 #   ./run.sh evtest <args>     any evtest command, e.g. ./run.sh evtest scenarios
 #   ./run.sh test              go test ./...
 #   ./run.sh build             build ./bin/evtest (Go) or the evtest:local image (Docker)
@@ -91,6 +93,19 @@ case "$cmd" in
   build)
     if [ "$RUNNER" = go ]; then mkdir -p bin && go build -o bin/evtest ./cmd/evtest && echo "built bin/evtest"
     else EVTEST_REBUILD=1 docker_image && echo "built image $IMAGE"; fi ;;
-  help|-h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+  steve)
+    command -v docker >/dev/null 2>&1 || { echo "steve needs Docker" >&2; exit 2; }
+    echo "Starting SteVe (the first build compiles it from source and takes several minutes)..." >&2
+    MSYS_NO_PATHCONV=1 docker compose -f deploy/steve/docker-compose.yml up -d --build --wait
+    echo "SteVe is up: http://localhost:8180/steve/manager (admin / 1234)" >&2
+    if [ "$RUNNER" = go ]; then
+      STEVE_HOST=localhost:8180 go run ./cmd/evtest run -f examples/steve.yaml "$@"
+    else
+      docker_image
+      # Join the compose network so the fleet reaches SteVe by service name.
+      docker_run --network evtest-steve_default -e STEVE_HOST=steve:8180 -- "$IMAGE" run -f examples/steve.yaml "$@"
+    fi ;;
+  steve-down) MSYS_NO_PATHCONV=1 docker compose -f deploy/steve/docker-compose.yml down -v ;;
+  help|-h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "unknown command: $cmd (try ./run.sh help)" >&2; exit 2 ;;
 esac

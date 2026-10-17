@@ -1,0 +1,86 @@
+# evtest against SteVe (https://github.com/steve-community/steve), a real
+# open-source OCPP 1.6 Central System:
+#   ./run.sh steve                 # starts SteVe in Docker and runs this file
+# or, with SteVe already running:
+#   ./run.sh evtest run -f examples/steve.yaml
+#
+# deploy/steve/docker-compose.yml starts SteVe with auto-registration of
+# unknown charge points and the REST API enabled (user admin, password evtest).
+name: "SteVe conformance"
+
+target:
+  url: ws://${STEVE_HOST:-localhost:8180}/steve/websocket/CentralSystemService/{id}
+  version: "SteVe 3.14.1"
+
+  # SteVe only authorizes RFID tags it knows: register every charger's tag.
+  # 422 means the tag exists already (e.g. from a previous run).
+  provision:
+    - name: register RFID tags
+      for_each: charger
+      method: POST
+      url: http://${STEVE_HOST:-localhost:8180}/steve/api/v1/ocppTags
+      basic_auth: ${STEVE_API_AUTH:-admin:evtest}
+      body: '{"idTag":"{{.ChargerTag}}","maxActiveTransactionCount":-1,"note":"evtest"}'
+      expect_status: [201, 422]
+
+  # SteVe answers HTTP 200 and reports the charger's answer in the body, so
+  # rejections, CALLERRORs and timeouts are detected with fail_if.
+  commands:
+    remote_start:
+      method: POST
+      url: http://${STEVE_HOST:-localhost:8180}/steve/api/v1/operations/RemoteStartTransaction
+      basic_auth: ${STEVE_API_AUTH:-admin:evtest}
+      body: '{"chargeBoxIdList":["{{.ChargerID}}"],"idTag":"{{.ChargerTag}}"}'
+      fail_if: ['"response":"Rejected"', '"errorResponses":[{', '"exceptions":[{', '"taskFinished":false']
+    remote_stop:
+      method: POST
+      url: http://${STEVE_HOST:-localhost:8180}/steve/api/v1/operations/RemoteStopTransaction
+      basic_auth: ${STEVE_API_AUTH:-admin:evtest}
+      body: '{"chargeBoxIdList":["{{.ChargerID}}"],"transactionId":{{.TransactionID}}}'
+      fail_if: ['"response":"Rejected"', '"errorResponses":[{', '"exceptions":[{', '"taskFinished":false']
+    reset:
+      method: POST
+      url: http://${STEVE_HOST:-localhost:8180}/steve/api/v1/operations/Reset
+      basic_auth: ${STEVE_API_AUTH:-admin:evtest}
+      body: '{"chargeBoxIdList":["{{.ChargerID}}"],"resetType":"Soft"}'
+      fail_if: ['"response":"Rejected"', '"errorResponses":[{', '"exceptions":[{', '"taskFinished":false']
+    unlock:
+      method: POST
+      url: http://${STEVE_HOST:-localhost:8180}/steve/api/v1/operations/UnlockConnector
+      basic_auth: ${STEVE_API_AUTH:-admin:evtest}
+      body: '{"chargeBoxIdList":["{{.ChargerID}}"],"connectorId":{{.ConnectorID}}}'
+      fail_if: ['"errorResponses":[{', '"exceptions":[{', '"taskFinished":false']
+    # set_charging_profile is not configured: SteVe's API needs a charging
+    # profile created in its web UI first, so smart_charging_limit is skipped.
+
+fleet:
+  chargers: 20
+  ramp_up: 5s
+  models:
+    - { profile: generic-ac-22, weight: 70 }
+    - { profile: generic-dc-150, weight: 30 }
+  defaults:
+    meter_interval: 5s
+    ping_interval: 10s
+    call_timeout: 10s
+    reconnect_max: 10s
+
+settings:
+  seed: 42
+
+thresholds:
+  max_error_rate: 0.5%
+  max_latency_p95: 1s
+  max_reconnect_time: 45s
+
+suites: [conformance-ocpp16]
+
+scenarios:
+  - use: network_loss
+    params: { outage: 10s }
+  - use: reconnect_storm
+    params: { outage: 10s }
+  - use: simultaneous_sessions
+    params: { session: 15s }
+  - use: hardware_fault
+    params: { fault_duration: 5s }

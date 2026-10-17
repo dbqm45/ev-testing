@@ -10,6 +10,8 @@
 | **V6 – Digital Twin** | import listy prawdziwych ładowarek (modele, firmware, lokalizacje, parametry sieci, statystyki sesji) → flota wirtualna o tym samym rozkładzie | planowane |
 | **V7 – AI** | analiza przyczyn awarii (ruch OCPP + logi + trace + metryki + poprzednie wydania), automatyczne generowanie testów regresji z wzorców produkcyjnych | planowane |
 
+Walidacja na prawdziwym CPMS: SteVe 3.14.1 (`npm run steve`, `deploy/steve/`) ✅.
+
 ## Najbliższe kroki techniczne
 
 1. OCPP 2.0.1 (TransactionEvent, NotifyReport, Device Model) za tym samym interfejsem ładowarki.
