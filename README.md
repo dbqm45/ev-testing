@@ -95,6 +95,11 @@ CPMS_URL=ws://localhost:9000/ocpp ./evtest run -f examples/smoke.yaml   # termin
 ./evtest compare v1/result.json v2/result.json                    # test różnicowy dwóch przebiegów
 ```
 
+## FAQ
+
+Co dokładnie testuje `evtest`, czego nie testuje i jak przetestować CPMS na bardzo dużej flocie
+(np. milion ładowarek): [docs/faq.md](docs/faq.md).
+
 ## Podłączanie własnego CPMS
 
 `evtest` udaje fizyczne ładowarki: łączy się z CPMS przez OCPP (WebSocket) dokładnie tak jak
