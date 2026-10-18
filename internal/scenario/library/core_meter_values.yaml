@@ -2,7 +2,7 @@ name: meter_values
 id: CORE-011
 category: Core
 description: Charging sessions report periodic MeterValues (energy, power, SoC) that the CPMS accepts.
-tags: [conformance-ocpp16, mvp]
+tags: [conformance-ocpp16, conformance-ocpp201, mvp]
 params:
   percentage: "30%"
   within: "40s"
@@ -21,3 +21,4 @@ actions:
 thresholds:
   actions:
     MeterValues: { max_error_rate: 0% }
+    TransactionEvent: { max_error_rate: 0% }   # OCPP 2.0.1 reports meter values in TransactionEvent

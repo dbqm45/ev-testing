@@ -3,7 +3,7 @@
 > *Before you connect 10,000 chargers to production, connect 10,000 virtual ones.*
 
 `evtest` to platforma CI/CD + Digital Twin + Chaos Engineering dla infrastruktury ładowania EV.
-Dostaje nową wersję CPMS (backendu), uruchamia realistyczną flotę **wirtualnych ładowarek OCPP 1.6J**,
+Dostaje nową wersję CPMS (backendu), uruchamia realistyczną flotę **wirtualnych ładowarek OCPP 1.6J i 2.0.1**,
 wykonuje scenariusze, wstrzykuje awarie sieci i sprzętu, a na końcu mówi:
 
 **PASS / FAIL + dokładnie dlaczego + gdzie wystąpiła regresja.**
@@ -41,7 +41,7 @@ silent_network_loss · reconnect time (max)
 
 | Obszar | Co działa |
 |---|---|
-| **Virtual Charger Fleet** | 1–10 000+ ładowarek jako gorutyny; profile producentów (model, firmware, liczba złączy, moc), maszyna stanów OCPP 1.6J (`Available → Preparing → Charging → SuspendedEV → Finishing → Available`, `Faulted`, `Unavailable`), reconnect z backoffem i jitterem, kolejka offline transakcji (Start/Stop/MeterValues dostarczane po powrocie sieci), ping/pong WebSocket |
+| **Virtual Charger Fleet** | 1–10 000+ ładowarek jako gorutyny; profile producentów (model, firmware, liczba złączy, moc), OCPP 1.6J i 2.0.1 przez adapter protokołu (wersja per test, per model albo `auto` – negocjuje CPMS; [docs/protocols.md](docs/protocols.md)), maszyna stanów (`Available → Preparing → Charging → SuspendedEV → Finishing → Available`, `Faulted`, `Unavailable`), reconnect z backoffem i jitterem, kolejka offline transakcji (Start/Stop/MeterValues dostarczane po powrocie sieci), ping/pong WebSocket |
 | **Komendy CPMS → ładowarka** | RemoteStart/StopTransaction, Reset (Soft/Hard), UnlockConnector, Change/GetConfiguration, TriggerMessage, Set/ClearChargingProfile, GetCompositeSchedule, ChangeAvailability; nieznane akcje → `NotImplemented` |
 | **Network Fault Injection** | per ładowarka: disconnect (z zamknięciem lub *cichy* half-open TCP), latency + jitter, packet loss (jako retransmisje TCP), bandwidth, blackhole, DNS failure, TLS failure, TCP reset, flapping. Dodatkowo `evtest proxy` dla **prawdziwych** ładowarek |
 | **Hardware faults** | overtemperature, ground_fault, overcurrent, over/undervoltage, connector_lock, emergency_stop, meter_failure, relay_failure, cp_error, ev_communication, reader_failure, internal_error → właściwe kody błędów OCPP |
@@ -53,7 +53,7 @@ silent_network_loss · reconnect time (max)
 | **Firmware × CPMS matrix** | `evtest matrix` → wersja CPMS × model/firmware → wynik |
 | **Raporty** | konsola (dashboard), `report.html`, `junit.xml` (GitHub/GitLab/Jenkins), `result.json`; osie czasu ładowarek przy każdej awarii |
 | **Observability** | `--metrics-addr` (Prometheus), `--trace` (każda ramka OCPP w JSONL), ID wiadomości OCPP = correlation ID `run.charger.seq` |
-| **Mock CPMS** | wbudowany Central System 1.6J z REST API i celowo włączanymi błędami (wolne akcje, błędy, gubienie odpowiedzi, odrzucanie duplikatów połączeń, limit połączeń) |
+| **Mock CPMS** | wbudowany Central System 1.6J/2.0.1 (negocjacja subprotokołu) z REST API i celowo włączanymi błędami (wolne akcje, błędy, gubienie odpowiedzi, odrzucanie duplikatów połączeń, limit połączeń) |
 
 ## Szybki start
 
@@ -63,12 +63,16 @@ Wymagany jest **Docker albo Go 1.24+**. Skrypt sam wybierze, co jest dostępne (
 ```bash
 npm run demo          # demo end-to-end: mock CPMS + 50 wirtualnych ładowarek → PASS (~2 min)
 npm run demo:buggy    # to samo przeciw wadliwemu CPMS → FAIL z osiami czasu
+npm run demo:201      # demo na OCPP 2.0.1
+npm run demo:mixed    # flota mieszana: ładowarki AC na 1.6, DC na 2.0.1
 npm run smoke         # mock CPMS + examples/smoke.yaml
 npm run mock          # sam mock CPMS na :9000 (dla własnych testów)
 npm run scenarios     # biblioteka scenariuszy
 ```
 
-To samo bez npm: `./run.sh demo`, `./run.sh demo --buggy`, `make demo`, `make demo-buggy`.
+To samo bez npm: `./run.sh demo`, `./run.sh demo --buggy`, `./run.sh demo --protocol ocpp2.0.1`,
+`make demo`, `make demo-buggy`. Wersję OCPP własnego testu zmienisz bez edycji YAML:
+`evtest run -f test.yaml --protocol ocpp2.0.1` (albo `CPMS_PROTOCOL=auto npm run smoke`).
 Dowolna komenda CLI: `./run.sh evtest <komenda>` albo `npm run evtest -- <komenda>`
 (np. `./run.sh evtest run -f my-cpms.yaml`). W trybie Docker zmienne `CPMS_*`, `STEVE_*`,
 `EVTEST_*` trafiają do kontenera, a `localhost` w adresach wskazuje na Twój komputer –
@@ -229,20 +233,20 @@ Kody wyjścia: `0` PASS/WARN, `1` FAIL (lub regresja w `compare`), `2` błąd ko
 ```
 
 Szczegóły: [docs/architecture.md](docs/architecture.md). Roadmapa (chaos CPMS, 100k ładowarek,
-production replay, OCPP 2.0.1, digital twin, AI): [docs/roadmap.md](docs/roadmap.md).
+production replay, OCPP 2.1, OCPI, digital twin, AI): [docs/roadmap.md](docs/roadmap.md).
 
 ## Struktura repozytorium
 
 ```
 cmd/evtest/            CLI
-internal/charger/      wirtualna ładowarka OCPP 1.6J
+internal/charger/      wirtualna ładowarka + adaptery protokołu (proto16.go, proto201.go)
 internal/fleet/        flota, profile, selekcja
 internal/netfault/     wstrzykiwanie awarii sieci + proxy dla prawdziwych ładowarek
 internal/scenario/     definicje testów, silnik, biblioteka scenariuszy (library/*.yaml)
 internal/report/       wyniki, progi, konsola, HTML, JUnit, porównania
 internal/metrics/      histogramy, liczniki, Prometheus
 internal/mockcpms/     referencyjny Central System z wstrzykiwalnymi błędami
-internal/ocpp/         ramkowanie OCPP-J i wiadomości 1.6
+internal/ocpp/         ramkowanie OCPP-J i wiadomości 1.6 (v16) oraz 2.0.1 (v201)
 examples/              smoke, release, chaos, capacity, matrix
 ```
 

@@ -5,6 +5,8 @@
   "scripts": {
     "demo": "bash ./run.sh demo",
     "demo:buggy": "bash ./run.sh demo --buggy",
+    "demo:201": "bash ./run.sh demo --protocol ocpp2.0.1",
+    "demo:mixed": "bash ./run.sh demo --protocol mixed",
     "smoke": "bash ./run.sh smoke",
     "mock": "bash ./run.sh mock",
     "scenarios": "bash ./run.sh evtest scenarios",

@@ -4,6 +4,7 @@
 #
 #   ./run.sh demo              end-to-end demo against an in-process mock CPMS
 #   ./run.sh demo --buggy      the same against a degraded CPMS (expect FAIL)
+#   ./run.sh demo --protocol ocpp2.0.1|auto|mixed   the demo fleet on OCPP 2.0.1 / negotiated / both
 #   ./run.sh smoke             mock CPMS + examples/smoke.yaml
 #   ./run.sh mock              start the mock CPMS on :9000
 #   ./run.sh steve             start SteVe (real open-source CPMS) in Docker and test it

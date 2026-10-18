@@ -21,9 +21,10 @@ name: "evtest demo"
 target:
   url: ws://%[1]s/ocpp
   version: "%[2]s"
+  protocol: %[4]s
   commands:
     remote_start: { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-start", body: '{"idTag":"{{.IDTag}}"}' }
-    remote_stop:  { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-stop", body: '{"transactionId":{{.TransactionID}}}' }
+    remote_stop:  { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-stop", body: '{"transactionId":"{{.TransactionID}}"}' }
     reset:        { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/reset", body: '{"type":"Soft"}' }
     unlock:       { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/unlock", body: '{"connectorId":{{.ConnectorID}}}' }
     set_charging_profile: { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/charging-profile", body: '{"connectorId":{{.ConnectorID}},"limitW":7400}' }
@@ -31,8 +32,8 @@ fleet:
   chargers: %[3]d
   ramp_up: 2s
   models:
-    - { profile: generic-ac-22, weight: 70 }
-    - { profile: generic-dc-150, weight: 30 }
+    - { profile: generic-ac-22, weight: 70%[5]s }
+    - { profile: generic-dc-150, weight: 30%[6]s }
   defaults:
     meter_interval: 2s
     ping_interval: 3s
@@ -58,8 +59,9 @@ scenarios:
 
 func cmdDemo(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("demo", flag.ExitOnError)
-	buggy := fs.Bool("buggy", false, "run against a degraded CPMS (slow StopTransaction, rejected reconnects) to see FAIL")
+	buggy := fs.Bool("buggy", false, "run against a degraded CPMS (slow transaction messages, rejected reconnects) to see FAIL")
 	chargers := fs.Int("chargers", 50, "number of virtual chargers")
+	protocol := fs.String("protocol", "ocpp1.6", "OCPP version of the fleet: ocpp1.6, ocpp2.0.1, auto or mixed (AC on 1.6, DC on 2.0.1)")
 	reportDir := fs.String("report-dir", "evtest-report", "report directory")
 	fs.Parse(args)
 
@@ -67,9 +69,14 @@ func cmdDemo(ctx context.Context, args []string) int {
 	ver := "mock-1.0 (healthy)"
 	if *buggy {
 		ver = "mock-1.1 (buggy)"
-		opts.Slow = map[string]time.Duration{"StopTransaction": 1500 * time.Millisecond}
+		// Slow transaction handling: StopTransaction (1.6) / TransactionEvent (2.0.1).
+		opts.Slow = map[string]time.Duration{"StopTransaction": 1500 * time.Millisecond, "TransactionEvent": 1500 * time.Millisecond}
 		opts.RejectDuplicate = true
 		opts.PingInterval = 30 * time.Second
+	}
+	var acProto, dcProto string
+	if *protocol == "mixed" {
+		*protocol, acProto, dcProto = "ocpp1.6", ", protocol: ocpp1.6", ", protocol: ocpp2.0.1"
 	}
 	srv := mockcpms.New(opts)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -82,7 +89,7 @@ func cmdDemo(ctx context.Context, args []string) int {
 	addr := ln.Addr().String()
 	fmt.Printf("Started mock CPMS %s on %s\n", ver, addr)
 
-	def, err := scenario.Parse([]byte(fmt.Sprintf(demoDefinition, addr, ver, *chargers)))
+	def, err := scenario.Parse([]byte(fmt.Sprintf(demoDefinition, addr, ver, *chargers, *protocol, acProto, dcProto)))
 	if err != nil {
 		return fail(err)
 	}

@@ -1,4 +1,5 @@
-// Package mockcpms is a small OCPP 1.6J Central System used for demos, the
+// Package mockcpms is a small OCPP Central System (1.6J and 2.0.1, chosen
+// per connection by WebSocket subprotocol negotiation) used for demos, the
 // project's own end-to-end tests and as a reference target. Its behaviour can
 // be degraded on purpose (slow responses, errors, dropped answers, rejecting
 // reconnects) to show how the platform detects regressions.
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/dbqm45/ev-testing/internal/ocpp"
 	v16 "github.com/dbqm45/ev-testing/internal/ocpp/v16"
+	v201 "github.com/dbqm45/ev-testing/internal/ocpp/v201"
 )
 
 // Options configure the Central System.
@@ -29,6 +32,10 @@ type Options struct {
 	HeartbeatInterval int           // seconds, returned in BootNotification.conf
 	PingInterval      time.Duration // WebSocket ping interval (0 = 30s)
 	BootStatus        string        // Accepted (default), Pending or Rejected
+	// Protocols are the supported OCPP versions in order of preference; the
+	// first one the charger also offers is selected. Default: ocpp2.0.1,
+	// ocpp1.6.
+	Protocols []string
 
 	Latency   time.Duration            // added to every response
 	Slow      map[string]time.Duration // extra latency per action
@@ -52,17 +59,18 @@ type Server struct {
 	opts     Options
 	upgrader websocket.Upgrader
 	txSeq    atomic.Int64
+	startSeq atomic.Int64 // OCPP 2.0.1 remoteStartId
 	msgIn    atomic.Int64
 	msgOut   atomic.Int64
 	rejected atomic.Int64
 
 	mu       sync.Mutex
 	sessions map[string]*session
-	txs      map[int]*txInfo
+	txs      map[string]*txInfo
 }
 
 type txInfo struct {
-	ID          int       `json:"transaction_id"`
+	ID          string    `json:"transaction_id"`
 	ChargerID   string    `json:"charger_id"`
 	ConnectorID int       `json:"connector_id"`
 	IDTag       string    `json:"id_tag"`
@@ -73,6 +81,7 @@ type txInfo struct {
 
 type session struct {
 	id        string
+	proto     string // negotiated OCPP version
 	srv       *Server
 	ws        *websocket.Conn
 	writeMu   sync.Mutex
@@ -104,9 +113,12 @@ func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{opts: opts, sessions: map[string]*session{}, txs: map[int]*txInfo{}}
+	if len(opts.Protocols) == 0 {
+		opts.Protocols = []string{v201.Protocol, v16.Protocol}
+	}
+	s := &Server{opts: opts, sessions: map[string]*session{}, txs: map[string]*txInfo{}}
 	s.upgrader = websocket.Upgrader{
-		Subprotocols:    []string{v16.Protocol},
+		Subprotocols:    opts.Protocols,
 		CheckOrigin:     func(*http.Request) bool { return true },
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
@@ -188,7 +200,11 @@ func (s *Server) handleOCPP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ss := &session{id: id, srv: s, ws: ws, pending: map[string]chan *ocpp.Message{}, connected: time.Now(),
+	proto := ws.Subprotocol()
+	if proto == "" {
+		proto = v16.Protocol // no subprotocol negotiated: assume the most common version
+	}
+	ss := &session{id: id, proto: proto, srv: s, ws: ws, pending: map[string]chan *ocpp.Message{}, connected: time.Now(),
 		lastSeen: time.Now(), connectors: map[int]string{}}
 	s.mu.Lock()
 	if prev := s.sessions[id]; prev != nil {
@@ -196,7 +212,7 @@ func (s *Server) handleOCPP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions[id] = ss
 	s.mu.Unlock()
-	s.opts.Logger.Debug("charge point connected", "id", id)
+	s.opts.Logger.Debug("charge point connected", "id", id, "protocol", proto)
 	ss.serve()
 	s.mu.Lock()
 	if s.sessions[id] == ss {
@@ -246,7 +262,7 @@ func (ss *session) serve() {
 		msg, err := ocpp.Parse(data)
 		if err != nil {
 			if msg != nil && msg.ID != "" {
-				ss.send(ocpp.Error(msg.ID, ocpp.ErrFormationViolation, err.Error()))
+				ss.send(ocpp.Error(msg.ID, ss.errFormat(), err.Error()))
 			} else {
 				ss.send(ocpp.Error("-1", ocpp.ErrProtocolError, err.Error()))
 			}
@@ -306,7 +322,12 @@ func (ss *session) handle(msg *ocpp.Message) {
 		ss.send(ocpp.Error(msg.ID, ocpp.ErrInternalError, "injected failure"))
 		return
 	}
-	required, known := v16.Required[msg.Action]
+	requiredFields, occurrence := v16.Required, ocpp.ErrOccurenceConstraintViolation
+	dispatch := ss.dispatch16
+	if ss.is201() {
+		requiredFields, occurrence, dispatch = v201.Required, ocpp.ErrOccurrenceConstraintViolation, ss.dispatch201
+	}
+	required, known := requiredFields[msg.Action]
 	if !known {
 		ss.send(ocpp.Error(msg.ID, ocpp.ErrNotImplemented, "unknown action "+msg.Action))
 		return
@@ -314,17 +335,17 @@ func (ss *session) handle(msg *ocpp.Message) {
 	if !o.Lenient {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(msg.Payload, &fields); err != nil {
-			ss.send(ocpp.Error(msg.ID, ocpp.ErrFormationViolation, "payload is not an object"))
+			ss.send(ocpp.Error(msg.ID, ss.errFormat(), "payload is not an object"))
 			return
 		}
 		for _, f := range required {
 			if _, ok := fields[f]; !ok {
-				ss.send(ocpp.Error(msg.ID, ocpp.ErrOccurenceConstraintViolation, "missing required field "+f))
+				ss.send(ocpp.Error(msg.ID, occurrence, "missing required field "+f))
 				return
 			}
 		}
 	}
-	resp, cerr := ss.dispatch(msg)
+	resp, cerr := dispatch(msg)
 	if cerr != nil {
 		ss.send(ocpp.Error(msg.ID, cerr.Code, cerr.Description))
 		return
@@ -344,14 +365,28 @@ func tagStatus(tag string) string {
 	return v16.AuthAccepted
 }
 
-func (ss *session) dispatch(msg *ocpp.Message) (any, *ocpp.CallError) {
-	s := ss.srv
-	decode := func(v any) *ocpp.CallError {
+func (ss *session) is201() bool { return ss.proto == v201.Protocol }
+
+// errFormat is the CALLERROR code for malformed messages.
+func (ss *session) errFormat() string {
+	if ss.is201() {
+		return ocpp.ErrFormatViolation
+	}
+	return ocpp.ErrFormationViolation
+}
+
+func decoder(msg *ocpp.Message) func(v any) *ocpp.CallError {
+	return func(v any) *ocpp.CallError {
 		if err := json.Unmarshal(msg.Payload, v); err != nil {
 			return &ocpp.CallError{Code: ocpp.ErrTypeConstraintViolation, Description: err.Error()}
 		}
 		return nil
 	}
+}
+
+func (ss *session) dispatch16(msg *ocpp.Message) (any, *ocpp.CallError) {
+	s := ss.srv
+	decode := decoder(msg)
 	now := time.Now().UTC()
 	switch msg.Action {
 	case "BootNotification":
@@ -381,7 +416,7 @@ func (ss *session) dispatch(msg *ocpp.Message) (any, *ocpp.CallError) {
 		status := tagStatus(req.IdTag)
 		if status == v16.AuthAccepted {
 			s.mu.Lock()
-			s.txs[id] = &txInfo{ID: id, ChargerID: ss.id, ConnectorID: req.ConnectorId, IDTag: req.IdTag,
+			s.txs[strconv.Itoa(id)] = &txInfo{ID: strconv.Itoa(id), ChargerID: ss.id, ConnectorID: req.ConnectorId, IDTag: req.IdTag,
 				MeterStart: req.MeterStart, LastMeterWh: req.MeterStart, Started: req.Timestamp}
 			s.mu.Unlock()
 		}
@@ -392,7 +427,7 @@ func (ss *session) dispatch(msg *ocpp.Message) (any, *ocpp.CallError) {
 			return nil, e
 		}
 		s.mu.Lock()
-		delete(s.txs, req.TransactionId)
+		delete(s.txs, strconv.Itoa(req.TransactionId))
 		s.mu.Unlock()
 		return v16.StopTransactionConf{IdTagInfo: &v16.IdTagInfo{Status: v16.AuthAccepted}}, nil
 	case "MeterValues":
@@ -402,7 +437,7 @@ func (ss *session) dispatch(msg *ocpp.Message) (any, *ocpp.CallError) {
 		}
 		if req.TransactionId != nil {
 			s.mu.Lock()
-			if tx := s.txs[*req.TransactionId]; tx != nil {
+			if tx := s.txs[strconv.Itoa(*req.TransactionId)]; tx != nil {
 				for _, mv := range req.MeterValue {
 					for _, sv := range mv.SampledValue {
 						if sv.Measurand == "Energy.Active.Import.Register" {
@@ -426,6 +461,101 @@ func (ss *session) dispatch(msg *ocpp.Message) (any, *ocpp.CallError) {
 	case "DataTransfer":
 		return v16.DataTransferConf{Status: "Accepted"}, nil
 	default: // DiagnosticsStatusNotification, FirmwareStatusNotification
+		return struct{}{}, nil
+	}
+}
+
+// energyWh returns the energy register reading of meter values, -1 if absent.
+func energyWh(mvs []v201.MeterValue) int {
+	wh := -1
+	for _, mv := range mvs {
+		for _, sv := range mv.SampledValue {
+			if sv.Measurand == "Energy.Active.Import.Register" || sv.Measurand == "" {
+				v := sv.Value
+				if sv.UnitOfMeasure != nil && sv.UnitOfMeasure.Unit == "kWh" {
+					v *= 1000
+				}
+				wh = int(v)
+			}
+		}
+	}
+	return wh
+}
+
+func (ss *session) dispatch201(msg *ocpp.Message) (any, *ocpp.CallError) {
+	s := ss.srv
+	decode := decoder(msg)
+	now := time.Now().UTC()
+	switch msg.Action {
+	case "BootNotification":
+		var req v201.BootNotificationRequest
+		if e := decode(&req); e != nil {
+			return nil, e
+		}
+		ss.mu.Lock()
+		ss.vendor, ss.model, ss.firmware = req.ChargingStation.VendorName, req.ChargingStation.Model, req.ChargingStation.FirmwareVersion
+		ss.booted = s.opts.BootStatus == v201.RegistrationAccepted
+		ss.mu.Unlock()
+		return v201.BootNotificationResponse{Status: s.opts.BootStatus, CurrentTime: now, Interval: s.opts.HeartbeatInterval}, nil
+	case "Heartbeat":
+		return v201.HeartbeatResponse{CurrentTime: now}, nil
+	case "Authorize":
+		var req v201.AuthorizeRequest
+		if e := decode(&req); e != nil {
+			return nil, e
+		}
+		return v201.AuthorizeResponse{IdTokenInfo: v201.IdTokenInfo{Status: tagStatus(req.IdToken.IdToken)}}, nil
+	case "TransactionEvent":
+		var req v201.TransactionEventRequest
+		if e := decode(&req); e != nil {
+			return nil, e
+		}
+		var resp v201.TransactionEventResponse
+		status := v201.AuthAccepted
+		if req.IdToken != nil {
+			status = tagStatus(req.IdToken.IdToken)
+			resp.IdTokenInfo = &v201.IdTokenInfo{Status: status}
+		}
+		id := req.TransactionInfo.TransactionId
+		wh := energyWh(req.MeterValue)
+		s.mu.Lock()
+		switch req.EventType {
+		case v201.EventStarted:
+			s.txSeq.Add(1)
+			if status == v201.AuthAccepted {
+				tx := &txInfo{ID: id, ChargerID: ss.id, IDTag: req.IdToken.GetToken(), Started: req.Timestamp}
+				if req.Evse != nil {
+					tx.ConnectorID = req.Evse.Id
+				}
+				if wh >= 0 {
+					tx.MeterStart, tx.LastMeterWh = wh, wh
+				}
+				s.txs[id] = tx
+			}
+		case v201.EventUpdated:
+			if tx := s.txs[id]; tx != nil && wh >= 0 {
+				tx.LastMeterWh = wh
+			}
+		case v201.EventEnded:
+			delete(s.txs, id)
+		default:
+			s.mu.Unlock()
+			return nil, &ocpp.CallError{Code: ocpp.ErrPropertyConstraintViolation, Description: "invalid eventType " + req.EventType}
+		}
+		s.mu.Unlock()
+		return resp, nil
+	case "StatusNotification":
+		var req v201.StatusNotificationRequest
+		if e := decode(&req); e != nil {
+			return nil, e
+		}
+		ss.mu.Lock()
+		ss.connectors[req.EvseId] = req.ConnectorStatus
+		ss.mu.Unlock()
+		return v201.StatusNotificationResponse{}, nil
+	case "DataTransfer":
+		return v201.DataTransferResponse{Status: "Accepted"}, nil
+	default: // MeterValues, NotifyEvent, status notifications
 		return struct{}{}, nil
 	}
 }
@@ -473,6 +603,7 @@ var (
 // ChargerInfo is returned by the REST API.
 type ChargerInfo struct {
 	ID         string         `json:"id"`
+	Protocol   string         `json:"protocol"`
 	Vendor     string         `json:"vendor"`
 	Model      string         `json:"model"`
 	Firmware   string         `json:"firmware"`
@@ -491,7 +622,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		for k, v := range ss.connectors {
 			conns[k] = v
 		}
-		out = append(out, ChargerInfo{ID: ss.id, Vendor: ss.vendor, Model: ss.model, Firmware: ss.firmware,
+		out = append(out, ChargerInfo{ID: ss.id, Protocol: ss.proto, Vendor: ss.vendor, Model: ss.model, Firmware: ss.firmware,
 			Booted: ss.booted, Connected: ss.connected, LastSeen: ss.lastSeen, Connectors: conns})
 		ss.mu.Unlock()
 	}
@@ -511,86 +642,73 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// commandBody is the JSON body of POST /api/chargers/{id}/{command}.
+type commandBody struct {
+	ConnectorID   int             `json:"connectorId"`
+	IDTag         string          `json:"idTag"`
+	TransactionID json.RawMessage `json:"transactionId"` // number (1.6) or string (2.0.1)
+	Type          string          `json:"type"`
+	LimitW        float64         `json:"limitW"`
+	Message       string          `json:"message"`
+	Key           string          `json:"key"`
+	Value         string          `json:"value"`
+}
+
+// transactionID returns the transaction id given as a JSON number or string.
+func (b commandBody) transactionID() string {
+	var str string
+	if json.Unmarshal(b.TransactionID, &str) == nil {
+		return str
+	}
+	var n json.Number
+	if json.Unmarshal(b.TransactionID, &n) == nil && n.String() != "0" {
+		return n.String()
+	}
+	return ""
+}
+
 // handleCommand implements POST /api/chargers/{id}/{command} with commands
 // remote-start, remote-stop, reset, unlock, charging-profile,
-// clear-charging-profile, trigger, configuration and availability.
+// clear-charging-profile, trigger, configuration and availability. The
+// request is translated to the OCPP version the charger is connected with.
 func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	id, command := r.PathValue("id"), r.PathValue("command")
-	var body struct {
-		ConnectorID   int     `json:"connectorId"`
-		IDTag         string  `json:"idTag"`
-		TransactionID int     `json:"transactionId"`
-		Type          string  `json:"type"`
-		LimitW        float64 `json:"limitW"`
-		Message       string  `json:"message"`
-		Key           string  `json:"key"`
-		Value         string  `json:"value"`
-	}
+	var body commandBody
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 	}
-	var action string
-	var payload any
-	switch command {
-	case "remote-start":
-		if body.IDTag == "" {
-			body.IDTag = "REMOTE-" + id
-		}
-		req := v16.RemoteStartTransactionReq{IdTag: body.IDTag}
-		if body.ConnectorID > 0 {
-			req.ConnectorId = &body.ConnectorID
-		}
-		action, payload = "RemoteStartTransaction", req
-	case "remote-stop":
-		if body.TransactionID == 0 {
-			s.mu.Lock()
-			for _, tx := range s.txs {
-				if tx.ChargerID == id && (body.ConnectorID == 0 || tx.ConnectorID == body.ConnectorID) {
-					body.TransactionID = tx.ID
-					break
-				}
+	s.mu.Lock()
+	ss := s.sessions[id]
+	txID := body.transactionID()
+	if command == "remote-stop" && txID == "" {
+		for _, tx := range s.txs {
+			if tx.ChargerID == id && (body.ConnectorID == 0 || tx.ConnectorID == body.ConnectorID) {
+				txID = tx.ID
+				break
 			}
-			s.mu.Unlock()
 		}
-		if body.TransactionID == 0 {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no active transaction"})
-			return
-		}
-		action, payload = "RemoteStopTransaction", v16.RemoteStopTransactionReq{TransactionId: body.TransactionID}
-	case "reset":
-		if body.Type == "" {
-			body.Type = "Soft"
-		}
-		action, payload = "Reset", v16.ResetReq{Type: body.Type}
-	case "unlock":
-		if body.ConnectorID == 0 {
-			body.ConnectorID = 1
-		}
-		action, payload = "UnlockConnector", v16.UnlockConnectorReq{ConnectorId: body.ConnectorID}
-	case "charging-profile":
-		purpose := "TxDefaultProfile"
-		if body.ConnectorID == 0 {
-			purpose = "ChargePointMaxProfile"
-		}
-		action, payload = "SetChargingProfile", v16.SetChargingProfileReq{ConnectorId: body.ConnectorID,
-			CsChargingProfiles: v16.ChargingProfile{ChargingProfileId: 1, StackLevel: 0, ChargingProfilePurpose: purpose,
-				ChargingProfileKind: "Absolute", ChargingSchedule: v16.ChargingSchedule{ChargingRateUnit: "W",
-					ChargingSchedulePeriod: []v16.ChargingSchedulePeriod{{StartPeriod: 0, Limit: body.LimitW}}}}}
-	case "clear-charging-profile":
-		action, payload = "ClearChargingProfile", v16.ClearChargingProfileReq{}
-	case "trigger":
-		action, payload = "TriggerMessage", v16.TriggerMessageReq{RequestedMessage: body.Message}
-	case "configuration":
-		action, payload = "ChangeConfiguration", v16.ChangeConfigurationReq{Key: body.Key, Value: body.Value}
-	case "availability":
-		if body.Type == "" {
-			body.Type = "Inoperative"
-		}
-		action, payload = "ChangeAvailability", v16.ChangeAvailabilityReq{ConnectorId: body.ConnectorID, Type: body.Type}
-	default:
+	}
+	s.mu.Unlock()
+	if ss == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": errNotConnected.Error()})
+		return
+	}
+	if command == "remote-stop" && txID == "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no active transaction"})
+		return
+	}
+	if body.IDTag == "" {
+		body.IDTag = "REMOTE-" + id
+	}
+	build := s.command16
+	if ss.is201() {
+		build = s.command201
+	}
+	action, payload, ok := build(command, body, txID)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown command " + command})
 		return
 	}
@@ -606,6 +724,122 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(resp)
 	}
+}
+
+func (s *Server) command16(command string, body commandBody, txID string) (string, any, bool) {
+	switch command {
+	case "remote-start":
+		req := v16.RemoteStartTransactionReq{IdTag: body.IDTag}
+		if body.ConnectorID > 0 {
+			req.ConnectorId = &body.ConnectorID
+		}
+		return "RemoteStartTransaction", req, true
+	case "remote-stop":
+		n, _ := strconv.Atoi(txID)
+		return "RemoteStopTransaction", v16.RemoteStopTransactionReq{TransactionId: n}, true
+	case "reset":
+		if body.Type == "" {
+			body.Type = "Soft"
+		}
+		return "Reset", v16.ResetReq{Type: body.Type}, true
+	case "unlock":
+		if body.ConnectorID == 0 {
+			body.ConnectorID = 1
+		}
+		return "UnlockConnector", v16.UnlockConnectorReq{ConnectorId: body.ConnectorID}, true
+	case "charging-profile":
+		purpose := "TxDefaultProfile"
+		if body.ConnectorID == 0 {
+			purpose = "ChargePointMaxProfile"
+		}
+		return "SetChargingProfile", v16.SetChargingProfileReq{ConnectorId: body.ConnectorID,
+			CsChargingProfiles: v16.ChargingProfile{ChargingProfileId: 1, StackLevel: 0, ChargingProfilePurpose: purpose,
+				ChargingProfileKind: "Absolute", ChargingSchedule: v16.ChargingSchedule{ChargingRateUnit: "W",
+					ChargingSchedulePeriod: []v16.ChargingSchedulePeriod{{StartPeriod: 0, Limit: body.LimitW}}}}}, true
+	case "clear-charging-profile":
+		return "ClearChargingProfile", v16.ClearChargingProfileReq{}, true
+	case "trigger":
+		return "TriggerMessage", v16.TriggerMessageReq{RequestedMessage: body.Message}, true
+	case "configuration":
+		return "ChangeConfiguration", v16.ChangeConfigurationReq{Key: body.Key, Value: body.Value}, true
+	case "availability":
+		if body.Type == "" {
+			body.Type = "Inoperative"
+		}
+		return "ChangeAvailability", v16.ChangeAvailabilityReq{ConnectorId: body.ConnectorID, Type: body.Type}, true
+	}
+	return "", nil, false
+}
+
+// variables201 maps OCPP 1.6 configuration keys accepted by the
+// configuration command to OCPP 2.0.1 component.variable names.
+var variables201 = map[string]string{
+	"HeartbeatInterval":         "OCPPCommCtrlr.HeartbeatInterval",
+	"WebSocketPingInterval":     "OCPPCommCtrlr.WebSocketPingInterval",
+	"MeterValueSampleInterval":  "SampledDataCtrlr.TxUpdatedInterval",
+	"AuthorizeRemoteTxRequests": "AuthCtrlr.AuthorizeRemoteStart",
+	"LocalAuthorizeOffline":     "AuthCtrlr.LocalAuthorizeOffline",
+}
+
+func (s *Server) command201(command string, body commandBody, txID string) (string, any, bool) {
+	switch command {
+	case "remote-start":
+		req := v201.RequestStartTransactionRequest{RemoteStartId: int(s.startSeq.Add(1)),
+			IdToken: v201.IdToken{IdToken: body.IDTag, Type: "Central"}}
+		if body.ConnectorID > 0 {
+			req.EvseId = &body.ConnectorID
+		}
+		return "RequestStartTransaction", req, true
+	case "remote-stop":
+		return "RequestStopTransaction", v201.RequestStopTransactionRequest{TransactionId: txID}, true
+	case "reset":
+		switch body.Type {
+		case "", "Soft":
+			body.Type = "OnIdle"
+		case "Hard":
+			body.Type = "Immediate"
+		}
+		return "Reset", v201.ResetRequest{Type: body.Type}, true
+	case "unlock":
+		if body.ConnectorID == 0 {
+			body.ConnectorID = 1
+		}
+		return "UnlockConnector", v201.UnlockConnectorRequest{EvseId: body.ConnectorID, ConnectorId: 1}, true
+	case "charging-profile":
+		purpose := "TxDefaultProfile"
+		if body.ConnectorID == 0 {
+			purpose = "ChargingStationMaxProfile"
+		}
+		return "SetChargingProfile", v201.SetChargingProfileRequest{EvseId: body.ConnectorID,
+			ChargingProfile: v201.ChargingProfile{Id: 1, StackLevel: 0, ChargingProfilePurpose: purpose,
+				ChargingProfileKind: "Absolute", ChargingSchedule: []v201.ChargingSchedule{{Id: 1, ChargingRateUnit: "W",
+					ChargingSchedulePeriod: []v201.ChargingSchedulePeriod{{StartPeriod: 0, Limit: body.LimitW}}}}}}, true
+	case "clear-charging-profile":
+		return "ClearChargingProfile", v201.ClearChargingProfileRequest{}, true
+	case "trigger":
+		return "TriggerMessage", v201.TriggerMessageRequest{RequestedMessage: body.Message}, true
+	case "configuration":
+		name := body.Key
+		if v, ok := variables201[name]; ok {
+			name = v
+		}
+		comp, variable, found := strings.Cut(name, ".")
+		if !found {
+			comp, variable = "OCPPCommCtrlr", name
+		}
+		return "SetVariables", v201.SetVariablesRequest{SetVariableData: []v201.SetVariableData{{AttributeValue: body.Value,
+			Component: v201.Component{Name: comp}, Variable: v201.Variable{Name: variable}}}}, true
+	case "availability":
+		if body.Type == "" {
+			body.Type = "Inoperative"
+		}
+		req := v201.ChangeAvailabilityRequest{OperationalStatus: body.Type}
+		if body.ConnectorID > 0 {
+			req.Evse = &v201.EVSE{Id: body.ConnectorID}
+		}
+		return "ChangeAvailability", req, true
+	}
+	return "", nil, false
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {

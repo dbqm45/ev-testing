@@ -13,6 +13,9 @@ type Profile struct {
 	Vendor   string `yaml:"vendor" json:"vendor"`
 	Model    string `yaml:"model" json:"model"`
 	Firmware string `yaml:"firmware" json:"firmware"`
+	// Protocol overrides target.protocol for chargers of this model:
+	// ocpp1.6, ocpp2.0.1 or auto (offer both, the CPMS decides).
+	Protocol string `yaml:"protocol" json:"protocol,omitempty"`
 
 	Connectors int     `yaml:"connectors" json:"connectors"`
 	MaxPowerW  float64 `yaml:"max_power_w" json:"max_power_w"`
@@ -84,6 +87,9 @@ func (p Profile) Merge(o Profile) Profile {
 	if o.Firmware != "" {
 		p.Firmware = o.Firmware
 	}
+	if o.Protocol != "" {
+		p.Protocol = o.Protocol
+	}
 	if o.Connectors > 0 {
 		p.Connectors = o.Connectors
 	}
@@ -142,6 +148,9 @@ func (p Profile) WithDefaults() Profile {
 
 // Validate checks the profile is usable.
 func (p Profile) Validate() error {
+	if _, err := Offer(p.Protocol); err != nil {
+		return fmt.Errorf("profile %q: %w", p.Name, err)
+	}
 	if p.Connectors < 1 || p.Connectors > 16 {
 		return fmt.Errorf("profile %q: connectors must be 1..16", p.Name)
 	}

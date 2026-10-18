@@ -9,7 +9,7 @@ Definicja testu to plik YAML. Nieznane pola są błędem (literówka nie wyłąc
 |---|---|
 | `name`, `description`, `labels` | opis przebiegu (labels trafiają do `result.json`) |
 | `target.url` | endpoint OCPP; ID ładowarki jest doklejane (`…/ocpp/EVT-00001`) lub wstawiane w miejsce `{id}` |
-| `target.protocol` | `ocpp1.6` (domyślnie; 2.0.1 na roadmapie) |
+| `target.protocol` | `ocpp1.6` (domyślnie), `ocpp2.0.1` albo `auto` (ładowarka oferuje obie wersje, wybiera CPMS); szczegóły w [protocols.md](protocols.md) |
 | `target.version` | wersja CPMS widoczna w raportach i w `compare` |
 | `target.headers` | nagłówki handshake WebSocket (np. Basic Auth) |
 | `target.commands` | szablony HTTP do API CPMS używane przez `cpms_command` |
@@ -40,9 +40,10 @@ fleet:
       vendor: ABB              # dowolne pola profilu nadpisują wbudowany profil
       model: Terra AC
       firmware: 1.8.21
+      protocol: ocpp2.0.1      # opcjonalnie: wersja OCPP tego modelu (flota mieszana)
 ```
 
-Pola profilu: `name vendor model firmware connectors max_power_w phases voltage ev_battery_wh
+Pola profilu: `name vendor model firmware protocol connectors max_power_w phases voltage ev_battery_wh
 meter_interval ping_interval call_timeout reconnect_min reconnect_max boot_delay
 authorize_remote_tx local_authorize_offline offline_queue_size`.
 
@@ -63,7 +64,7 @@ target:
 
 Zmienne szablonu: `.ChargerID`, `.ChargerTag` (tag RFID ładowarki z `fleet.id_tags`), `.IDTag`
 (z akcji, domyślnie `REMOTE-<id>`), `.ConnectorID`, `.TransactionID` (aktywna transakcja
-ładowarki), `.Vars.<nazwa>` (z `vars:` akcji). Odpowiedź zawierająca `"status":"Rejected"` jest
+ładowarki; w OCPP 2.0.1 to tekst – w JSON weź ją w cudzysłów), `.Vars.<nazwa>` (z `vars:` akcji). Odpowiedź zawierająca `"status":"Rejected"` jest
 zawsze błędem; `fail_if` dodaje własne wzorce – potrzebne, gdy CPMS zwraca HTTP 200 także przy
 odmowie ładowarki (np. SteVe).
 Scenariusze biblioteki deklarują `requires:`; bez odpowiednich komend są pomijane (`SKIP`).
@@ -110,7 +111,7 @@ Wspólne pola: `at` (offset od startu scenariusza), `name`, selektor ładowarek,
 tym czasie; dla `charging_start` – długość sesji).
 
 **Selektor**: `percentage: 30%` | `count: 100` | `chargers: [EVT-00001]`, opcjonalnie
-`model: generic-dc-150`, `where: online|offline|charging|idle|faulted`, `group: <save_as>`.
+`model: generic-dc-150`, `protocol: ocpp1.6|ocpp2.0.1` (wersja wynegocjowana), `where: online|offline|charging|idle|faulted`, `group: <save_as>`.
 Brak selektora = cała flota. Wybór jest losowy, ale powtarzalny dla tego samego `settings.seed`.
 
 ### Sieć
@@ -132,7 +133,7 @@ Brak selektora = cała flota. Wybór jest losowy, ale powtarzalny dla tego sameg
 
 | Akcja | Parametry | Efekt |
 |---|---|---|
-| `charging_start` | `id_tag`, `connector`, `duration`, `start_soc` | podłączenie EV + RFID: Authorize → StartTransaction → MeterValues |
+| `charging_start` | `id_tag`, `connector`, `duration`, `start_soc` | podłączenie EV + RFID: Authorize → start transakcji → pomiary (1.6: StartTransaction/MeterValues, 2.0.1: TransactionEvent) |
 | `charging_stop` | `connector` | kierowca kończy sesję |
 | `ev_suspend` / `ev_resume` | | `SuspendedEV` |
 | `fault` | `fault`, `connector` | awaria sprzętowa → `Faulted` z kodem OCPP, przerwanie transakcji |
@@ -171,10 +172,12 @@ Brak selektora = cała flota. Wybór jest losowy, ale powtarzalny dla tego sameg
 | `max_queue: N` | niedostarczonych wiadomości transakcyjnych ≤ N |
 
 Wzorce zdarzeń obsługują `*`. Najważniejsze zdarzenia: `connected`, `connect_failed`,
-`disconnected`, `reconnected`, `boot_accepted|pending|rejected`, `heartbeat_ok`,
+`disconnected`, `reconnected`, `subprotocol_mismatch`, `boot_accepted|pending|rejected`, `heartbeat_ok`,
 `authorize_accepted|rejected|offline`, `tx_started`, `tx_started_offline`, `tx_confirmed`,
 `tx_rejected`, `tx_start_failed`, `tx_stopped`, `meter_values_ok`, `queued:<Action>`,
-`queue_flushed`, `status:<Status>`, `received:<Action>`, `call_error:<Action>:<Code>`,
+`queue_flushed`, `status:<Status>`, `received:<Action>` (nazwa wiadomości na drucie),
+`command:remote_start|remote_stop|reset|unlock|charging_profile|clear_charging_profile|availability|trigger|configuration`
+(komenda CPMS niezależnie od wersji OCPP), `call_error:<Action>:<Code>`,
 `timeout:<Action>`, `fault:<kind>`, `fault_cleared`, `charging_profile_applied`, `reboot`,
 `probe:<kind>:<wynik>`, `cpms_command:<name>:ok|failed`, `action:<akcja>`.
 
@@ -187,10 +190,11 @@ thresholds:
   max_latency_p95: 500ms          # latencja odpowiedzi CPMS na wywołania ładowarek
   max_latency_p99: 2s
   max_reconnect_time: 30s         # od utraty połączenia do ponownego BootNotification Accepted
-  max_session_start_p95: 3s       # od podłączenia do zaakceptowanego StartTransaction
+  max_session_start_p95: 3s       # od podłączenia do zaakceptowanego startu transakcji
   min_session_success_rate: 99.9% # sesje odrzucone celowo (zły RFID) się nie liczą
   actions:
     StartTransaction: { max_latency_p95: 300ms, max_error_rate: 0% }
+    TransactionEvent: { max_latency_p95: 300ms }   # OCPP 2.0.1
 ```
 
 Progi bez danych (np. brak reconnectów) są pomijane. Wywołania utracone przez zerwane połączenie
@@ -202,5 +206,6 @@ nie są liczone jako błędy CPMS.
 
 - `smoke` – szybki test PR (heartbeat, sesja, zły RFID, nieznana akcja)
 - `mvp` – 15 scenariuszy MVP
-- `conformance-ocpp16` – Core, Remote Control, Smart Charging, Error Handling
+- `conformance-ocpp16`, `conformance-ocpp201` – Core, Remote Control, Smart Charging, Error Handling
+  (te same scenariusze; wersję wybiera `target.protocol`)
 - `connectivity`, `chaos`, `hardware`, `load`

@@ -6,6 +6,7 @@ name: "PR smoke test"
 target:
   url: ${CPMS_URL:-ws://localhost:9000/ocpp}
   version: ${CPMS_VERSION}
+  protocol: ${CPMS_PROTOCOL:-ocpp1.6}   # ocpp1.6 | ocpp2.0.1 | auto
 
 fleet:
   chargers: 20

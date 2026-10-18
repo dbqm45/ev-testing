@@ -2,7 +2,7 @@ name: heartbeat
 id: CORE-002
 category: Core
 description: Every charger sends a Heartbeat and receives the CPMS time.
-tags: [smoke, conformance-ocpp16, mvp]
+tags: [smoke, conformance-ocpp16, conformance-ocpp201, mvp]
 params:
   within: "15s"
 actions:

@@ -25,10 +25,16 @@ func waitFor(t *testing.T, what string, timeout time.Duration, cond func() bool)
 }
 
 func newTestCharger(t *testing.T) (*Charger, *httptest.Server) {
-	srv := httptest.NewServer(mockcpms.New(mockcpms.Options{PingInterval: time.Second}).Handler())
+	return newTestChargerWith(t, "", nil)
+}
+
+// newTestChargerWith connects a charger configured with protocol to a mock
+// CPMS supporting cpmsProtocols (nil = mock default).
+func newTestChargerWith(t *testing.T, protocol string, cpmsProtocols []string) (*Charger, *httptest.Server) {
+	srv := httptest.NewServer(mockcpms.New(mockcpms.Options{PingInterval: time.Second, Protocols: cpmsProtocols}).Handler())
 	t.Cleanup(srv.Close)
 	c := New(Options{
-		ID: "CP1", URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ocpp/CP1", IDTag: "TAG1", RunID: "test",
+		ID: "CP1", URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ocpp/CP1", IDTag: "TAG1", RunID: "test", Protocol: protocol,
 		Profile: Profile{MeterInterval: 200 * time.Millisecond, PingInterval: time.Second, CallTimeout: 2 * time.Second,
 			ReconnectMin: 100 * time.Millisecond, ReconnectMax: 300 * time.Millisecond},
 	})
@@ -98,7 +104,7 @@ func TestRemoteStartAndFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "fault stops tx", 5*time.Second, func() bool { return !c.Charging() && c.HasStatus("Faulted") })
-	if !c.HasEvent("received:RemoteStartTransaction", start) {
+	if !c.HasEvent("received:RemoteStartTransaction", start) || !c.HasEvent("command:remote_start", start) {
 		t.Fatal("RemoteStartTransaction not recorded")
 	}
 	c.ClearFault()

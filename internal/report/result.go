@@ -28,7 +28,8 @@ type Result struct {
 	RunID         string            `json:"run_id"`
 	Target        string            `json:"target"`
 	TargetVersion string            `json:"target_version,omitempty"`
-	Protocol      string            `json:"protocol"`
+	Protocol      string            `json:"protocol"`            // OCPP version(s) the fleet spoke, e.g. "ocpp1.6, ocpp2.0.1"
+	Protocols     map[string]int    `json:"protocols,omitempty"` // chargers per negotiated version
 	StartedAt     time.Time         `json:"started_at"`
 	DurationSec   float64           `json:"duration_sec"`
 	Status        Status            `json:"status"`

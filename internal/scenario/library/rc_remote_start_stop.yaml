@@ -1,8 +1,8 @@
 name: remote_start_stop
 id: RC-001
 category: Remote Control
-description: The CPMS starts and stops sessions remotely (RemoteStartTransaction / RemoteStopTransaction).
-tags: [conformance-ocpp16, mvp]
+description: The CPMS starts and stops sessions remotely (1.6 RemoteStart/StopTransaction, 2.0.1 RequestStart/StopTransaction).
+tags: [conformance-ocpp16, conformance-ocpp201, mvp]
 requires: [remote_start, remote_stop]
 params:
   percentage: "20%"
@@ -16,9 +16,9 @@ actions:
     save_as: remote
   - at: 0s
     action: expect
-    name: RemoteStartTransaction delivered
+    name: remote start delivered
     group: remote
-    expect: { event: "received:RemoteStartTransaction" }
+    expect: { event: "command:remote_start" }
     within: 15s
   - at: 0s
     action: expect
@@ -32,9 +32,9 @@ actions:
     group: remote
   - at: "{{.stop_after}}"
     action: expect
-    name: RemoteStopTransaction delivered
+    name: remote stop delivered
     group: remote
-    expect: { event: "received:RemoteStopTransaction" }
+    expect: { event: "command:remote_stop" }
     within: 15s
   - at: "{{.stop_after}}"
     action: expect

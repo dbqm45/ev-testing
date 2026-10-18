@@ -2,7 +2,7 @@ name: smart_charging_limit
 id: SC-001
 category: Smart Charging
 description: The CPMS limits power during running sessions (SetChargingProfile).
-tags: [conformance-ocpp16]
+tags: [conformance-ocpp16, conformance-ocpp201]
 requires: [set_charging_profile]
 params:
   percentage: "20%"

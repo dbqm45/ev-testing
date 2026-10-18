@@ -1,7 +1,9 @@
-// Package charger implements a virtual OCPP 1.6J charge point: connection
+// Package charger implements a virtual OCPP charge point: connection
 // management with reconnect/backoff, the BootNotification handshake,
 // heartbeats, charging sessions with meter values, an offline transaction
-// queue, Central System commands and injectable hardware faults.
+// queue, Central System commands and injectable hardware faults. The OCPP
+// version (1.6J or 2.0.1) is chosen per connection by the WebSocket
+// subprotocol negotiation and handled by a protocol adapter.
 package charger
 
 import (
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +60,7 @@ type Tracer interface {
 type Options struct {
 	ID       string
 	URL      string // full WebSocket URL including the charge point id
-	Protocol string
+	Protocol string // ocpp1.6 (default) | ocpp2.0.1 | auto
 	Header   http.Header
 	Profile  Profile
 	IDTag    string // default RFID tag presented by the driver
@@ -76,6 +79,10 @@ type Charger struct {
 	events *EventLog
 	seq    atomic.Uint64
 	state  atomic.Int32
+	offer  []string // subprotocols offered in the handshake
+	proto  atomic.Pointer[adapterBox]
+	// notifySeq numbers OCPP 2.0.1 NotifyEvent messages and event ids.
+	notifySeq atomic.Int64
 
 	ctx      atomic.Pointer[context.Context] // lifetime of Run
 	rebootCh chan time.Duration
@@ -93,6 +100,7 @@ type Charger struct {
 	limitW         float64
 	config         map[string]string
 	nextLocalTx    int
+	bootReason     string // reason reported by the next BootNotification
 
 	writeMu sync.Mutex
 	callMu  sync.Mutex
@@ -101,16 +109,18 @@ type Charger struct {
 }
 
 type queuedCall struct {
-	action   string
-	build    func() any // returns nil when the message became obsolete
-	onResult func(json.RawMessage)
-	attempts int
+	action    string
+	droppable bool       // periodic meter values may be dropped when the queue is full
+	build     func() any // returns nil when the message became obsolete
+	onResult  func(json.RawMessage)
+	attempts  int
 }
 
 // New creates a charger. Call Run to bring it online.
 func New(opts Options) *Charger {
-	if opts.Protocol == "" {
-		opts.Protocol = v16.Protocol
+	offer, err := Offer(opts.Protocol)
+	if err != nil {
+		offer = []string{v16.Protocol} // definitions are validated before chargers are built
 	}
 	if opts.Link == nil {
 		opts.Link = netfault.NewLink()
@@ -122,8 +132,9 @@ func New(opts Options) *Charger {
 	c := &Charger{
 		opts: opts, p: p, link: opts.Link, hub: opts.Hub, events: newEventLog(),
 		rebootCh: make(chan time.Duration, 1), pending: map[string]chan *ocpp.Message{},
-		heartbeat: 60 * time.Second, meterInterval: p.MeterInterval,
+		heartbeat: 60 * time.Second, meterInterval: p.MeterInterval, offer: offer, bootReason: "PowerUp",
 	}
+	c.proto.Store(&adapterBox{adapterFor(offer[0])})
 	for i := 1; i <= p.Connectors; i++ {
 		c.connectors = append(c.connectors, &Connector{ID: i, status: v16.StatusAvailable, errorCode: v16.ErrNoError, soc: 20})
 	}
@@ -219,7 +230,7 @@ func (c *Charger) session(ctx context.Context) (wasOnline bool) {
 	c.setState(StateConnecting)
 	dialer := &websocket.Dialer{
 		NetDialContext:   c.link.Dial,
-		Subprotocols:     []string{c.opts.Protocol},
+		Subprotocols:     c.offer,
 		HandshakeTimeout: 15 * time.Second,
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -235,11 +246,15 @@ func (c *Charger) session(ctx context.Context) (wasOnline bool) {
 		c.setState(StateOffline)
 		return false
 	}
-	if ws.Subprotocol() != c.opts.Protocol {
-		c.event("subprotocol_mismatch", fmt.Sprintf("requested %s, got %q", c.opts.Protocol, ws.Subprotocol()))
+	negotiated := ws.Subprotocol()
+	if !slices.Contains(c.offer, negotiated) {
+		// Lenient like real chargers: assume the preferred version.
+		c.event("subprotocol_mismatch", fmt.Sprintf("offered %s, got %q", strings.Join(c.offer, ","), negotiated))
+		negotiated = c.offer[0]
 	}
+	c.proto.Store(&adapterBox{adapterFor(negotiated)})
 	c.hub.Inc(metrics.Connects, 1)
-	c.event("connected", "")
+	c.event("connected", negotiated)
 
 	connCtx, stop := context.WithCancel(ctx)
 	readTimeout := 2*c.p.PingInterval + 5*time.Second
@@ -312,7 +327,7 @@ func (c *Charger) readLoop(ws *websocket.Conn, readTimeout time.Duration) {
 		if err != nil {
 			c.event("protocol_error", err.Error())
 			if msg != nil && msg.Type == ocpp.TypeCall && msg.ID != "" {
-				frame, _ := ocpp.Error(msg.ID, ocpp.ErrFormationViolation, err.Error())
+				frame, _ := ocpp.Error(msg.ID, c.adapter().formatError(), err.Error())
 				_ = c.writeFrame(ws, frame)
 			}
 			continue
@@ -405,7 +420,7 @@ func (c *Charger) nextID() string {
 	return fmt.Sprintf("%s.%s.%d", c.opts.RunID, c.opts.ID, c.seq.Add(1))
 }
 
-// doCall sends a CALL and waits for the answer. OCPP 1.6 allows a single
+// doCall sends a CALL and waits for the answer. OCPP allows a single
 // outstanding CALL per direction, so calls are serialised.
 func (c *Charger) doCall(ctx context.Context, action string, req, resp any) error {
 	return c.callWith(ctx, action, req, resp, false)
@@ -478,27 +493,24 @@ func (c *Charger) callWith(ctx context.Context, action string, req, resp any, pr
 	}
 }
 
-func isTxMessage(action string) bool {
-	return action == "StartTransaction" || action == "StopTransaction" || action == "MeterValues"
-}
-
 // txCall sends a transaction related message. When the CPMS cannot be
 // reached it is queued and delivered in order after the next successful
-// BootNotification, as OCPP 1.6 requires.
-func (c *Charger) txCall(ctx context.Context, action string, build func() any, resp any, onLate func(json.RawMessage)) error {
+// BootNotification, as OCPP requires. droppable marks periodic meter values,
+// the only messages that may be discarded when the queue is full.
+func (c *Charger) txCall(ctx context.Context, action string, droppable bool, build func() any, resp any, onLate func(json.RawMessage)) error {
 	enqueue := func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if len(c.queue) >= c.p.OfflineQueueSize {
 			// Drop the oldest meter value to make room; never drop Start/Stop.
 			for i, q := range c.queue {
-				if q.action == "MeterValues" {
+				if q.droppable {
 					c.queue = append(c.queue[:i], c.queue[i+1:]...)
 					break
 				}
 			}
 		}
-		c.queue = append(c.queue, &queuedCall{action: action, build: build, onResult: onLate})
+		c.queue = append(c.queue, &queuedCall{action: action, droppable: droppable, build: build, onResult: onLate})
 		c.hub.Inc(metrics.OfflineQueued, 1)
 		c.events.add("queued:"+action, "")
 		return ErrQueued
@@ -583,43 +595,42 @@ func (c *Charger) QueueLen() int {
 }
 
 func (c *Charger) boot(ctx context.Context) bool {
-	p := c.p
-	req := &v16.BootNotificationReq{
-		ChargePointVendor: p.Vendor, ChargePointModel: p.Model, FirmwareVersion: p.Firmware,
-		ChargePointSerialNumber: "SN-" + c.opts.ID, MeterType: "Virtual", MeterSerialNumber: "MTR-" + c.opts.ID,
-	}
+	c.mu.Lock()
+	reason := c.bootReason
+	c.mu.Unlock()
+	ad := c.adapter()
 	for ctx.Err() == nil {
-		var conf v16.BootNotificationConf
-		err := c.doCall(ctx, "BootNotification", req, &conf)
+		status, interval, err := ad.boot(ctx, c, reason)
 		retry := 10 * time.Second
 		switch {
 		case errors.Is(err, ErrConnLost), errors.Is(err, ErrOffline), ctx.Err() != nil:
 			return false
 		case err != nil:
 			c.event("boot_failed", err.Error())
-		case conf.Status == v16.RegistrationAccepted:
+		case status == v16.RegistrationAccepted:
 			c.hub.Inc(metrics.BootAccepted, 1)
-			c.event("boot_accepted", fmt.Sprintf("heartbeat interval %ds", conf.Interval))
+			c.event("boot_accepted", fmt.Sprintf("%s, heartbeat interval %ds", ad.name(), interval))
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			if ctx.Err() != nil { // connection dropped while waiting for the answer
 				return false
 			}
-			if conf.Interval > 0 {
-				c.heartbeat = time.Duration(conf.Interval) * time.Second
+			if interval > 0 {
+				c.heartbeat = time.Duration(interval) * time.Second
 			}
+			c.bootReason = "PowerUp"
 			c.setState(StateOnline)
 			return true
-		case conf.Status == v16.RegistrationPending:
+		case status == v16.RegistrationPending:
 			c.hub.Inc(metrics.BootPending, 1)
 			c.event("boot_pending", "")
 		default:
 			c.hub.Inc(metrics.BootRejected, 1)
-			c.event("boot_rejected", conf.Status)
+			c.event("boot_rejected", status)
 			retry = 30 * time.Second
 		}
-		if err == nil && conf.Interval > 0 {
-			retry = time.Duration(conf.Interval) * time.Second
+		if err == nil && interval > 0 {
+			retry = time.Duration(interval) * time.Second
 		}
 		t := time.NewTimer(retry)
 		select {
@@ -641,9 +652,9 @@ func (c *Charger) onOnline(ctx context.Context) {
 		c.events.add("reconnected", fmt.Sprintf("back online after %s", d.Round(time.Millisecond)))
 	}
 	c.mu.Unlock()
-	c.sendStatus(ctx, 0)
+	c.sendStatus(ctx, 0, true)
 	for _, conn := range c.connectors {
-		c.sendStatus(ctx, conn.ID)
+		c.sendStatus(ctx, conn.ID, true)
 	}
 	c.flushQueue(ctx)
 	go c.heartbeatLoop(ctx)
@@ -666,34 +677,32 @@ func (c *Charger) heartbeatLoop(ctx context.Context) {
 }
 
 func (c *Charger) sendHeartbeat(ctx context.Context) error {
-	var conf v16.HeartbeatConf
-	err := c.doCall(ctx, "Heartbeat", &v16.HeartbeatReq{}, &conf)
+	err := c.adapter().heartbeat(ctx, c)
 	if err == nil {
 		c.event("heartbeat_ok", "")
 	}
 	return err
 }
 
-func (c *Charger) sendStatus(ctx context.Context, connectorID int) {
-	req := &v16.StatusNotificationReq{ConnectorId: connectorID, ErrorCode: v16.ErrNoError, Status: v16.StatusAvailable}
-	now := time.Now().UTC()
-	req.Timestamp = &now
-	c.mu.Lock()
-	if connectorID > 0 {
-		conn := c.connectors[connectorID-1]
-		req.Status, req.ErrorCode, req.VendorErrorCode = conn.status, conn.errorCode, conn.vendorError
-	} else if c.anyFaultLocked() {
-		req.Status = v16.StatusFaulted
-		req.ErrorCode = v16.ErrOtherError
-	}
-	c.mu.Unlock()
-	_ = c.doCall(ctx, "StatusNotification", req, nil)
+func (c *Charger) sendStatus(ctx context.Context, connectorID int, force bool) {
+	c.adapter().status(ctx, c, connectorID, force)
 }
 
 // Reboot power-cycles the charger. Soft resets end running transactions
 // first; hard resets lose the connection immediately and report the
 // transactions after rebooting.
 func (c *Charger) Reboot(kind string) {
+	bootReason := "PowerUp" // a hard reset is a power cycle
+	if strings.EqualFold(kind, "soft") {
+		bootReason = "LocalReset"
+	}
+	c.reboot(kind, bootReason)
+}
+
+func (c *Charger) reboot(kind, bootReason string) {
+	c.mu.Lock()
+	c.bootReason = bootReason
+	c.mu.Unlock()
 	reason := "HardReset"
 	if strings.EqualFold(kind, "soft") {
 		reason = "SoftReset"
@@ -726,23 +735,21 @@ func (c *Charger) Send(ctx context.Context, message string) error {
 	case "Heartbeat":
 		return c.sendHeartbeat(ctx)
 	case "StatusNotification":
-		c.sendStatus(ctx, 0)
+		c.sendStatus(ctx, 0, true)
 		for _, conn := range c.connectors {
-			c.sendStatus(ctx, conn.ID)
+			c.sendStatus(ctx, conn.ID, true)
 		}
 		return nil
 	case "BootNotification":
-		var conf v16.BootNotificationConf
-		err := c.doCall(ctx, "BootNotification", &v16.BootNotificationReq{ChargePointVendor: c.p.Vendor, ChargePointModel: c.p.Model, FirmwareVersion: c.p.Firmware}, &conf)
+		status, _, err := c.adapter().boot(ctx, c, "Triggered")
 		if err == nil {
-			c.event("boot_"+strings.ToLower(conf.Status), "")
+			c.event("boot_"+strings.ToLower(status), "")
 		}
 		return err
 	case "DataTransfer":
-		var conf v16.DataTransferConf
-		err := c.doCall(ctx, "DataTransfer", &v16.DataTransferReq{VendorId: "evtest", MessageId: "ping"}, &conf)
+		status, err := c.adapter().dataTransfer(ctx, c)
 		if err == nil {
-			c.event("datatransfer:"+conf.Status, "")
+			c.event("datatransfer:"+status, "")
 		}
 		return err
 	}
@@ -772,7 +779,8 @@ func (c *Charger) Probe(ctx context.Context, kind string) {
 	case "unknown_action":
 		c.event("probe:"+kind+":"+outcome(c.callWith(ctx, "EvTestUnknownAction", struct{}{}, nil, true)), "")
 	case "invalid_payload":
-		c.event("probe:"+kind+":"+outcome(c.callWith(ctx, "StartTransaction", map[string]any{"connectorId": "one"}, nil, true)), "")
+		action, payload := c.adapter().invalidPayload()
+		c.event("probe:"+kind+":"+outcome(c.callWith(ctx, action, payload, nil, true)), "")
 	case "missing_fields":
 		c.event("probe:"+kind+":"+outcome(c.callWith(ctx, "BootNotification", map[string]any{}, nil, true)), "")
 	case "invalid_json":
@@ -788,7 +796,7 @@ func (c *Charger) Probe(ctx context.Context, kind string) {
 		c.mu.Lock()
 		same := c.conn == ws
 		c.mu.Unlock()
-		if same && c.callWith(ctx, "Heartbeat", &v16.HeartbeatReq{}, nil, true) == nil {
+		if same && c.callWith(ctx, "Heartbeat", struct{}{}, nil, true) == nil {
 			c.event("probe:"+kind+":survived", "connection kept, Heartbeat still answered")
 		} else {
 			c.event("probe:"+kind+":disconnected", "CPMS dropped the connection or stopped answering")

@@ -2,11 +2,9 @@ package charger
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"strconv"
 	"time"
 
 	"github.com/dbqm45/ev-testing/internal/metrics"
@@ -29,16 +27,22 @@ type Connector struct {
 	limitW      float64
 	stop        chan string
 	done        chan struct{}
+	// wireStatus is the last status reported to the CPMS in the vocabulary
+	// of the protocol (OCPP 2.0.1 reports only status changes it can see).
+	wireStatus string
 }
 
-// Transaction is an ongoing charging transaction. ID is 0 while the
-// StartTransaction is still queued offline.
+// Transaction is an ongoing charging transaction. With OCPP 1.6 the CPMS
+// assigns the ID, which is empty while the StartTransaction is still queued
+// offline; with OCPP 2.0.1 the charger generates it.
 type Transaction struct {
-	ID         int
-	LocalID    int
-	IDTag      string
-	Started    time.Time
-	MeterStart int
+	ID            string
+	LocalID       int
+	IDTag         string
+	Started       time.Time
+	MeterStart    int
+	RemoteStartID *int
+	seqNo         int // OCPP 2.0.1 TransactionEvent sequence number
 }
 
 // SessionOptions control a locally started charging session.
@@ -47,6 +51,8 @@ type SessionOptions struct {
 	IDTag       string        // empty = charger default tag
 	Duration    time.Duration // 0 = until stopped
 	StartSoC    float64       // initial EV state of charge, percent
+
+	remoteStartID *int // OCPP 2.0.1 RequestStartTransaction id
 }
 
 // ConnectorStatus is a read-only view of a connector.
@@ -54,7 +60,7 @@ type ConnectorStatus struct {
 	ID            int     `json:"id"`
 	Status        string  `json:"status"`
 	ErrorCode     string  `json:"error_code"`
-	TransactionID int     `json:"transaction_id,omitempty"`
+	TransactionID string  `json:"transaction_id,omitempty"`
 	EnergyWh      float64 `json:"energy_wh"`
 	SoC           float64 `json:"soc"`
 	LimitW        float64 `json:"limit_w,omitempty"`
@@ -93,6 +99,19 @@ func (c *Charger) Charging() bool {
 	defer c.mu.Unlock()
 	for _, conn := range c.connectors {
 		if conn.tx != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Busy reports whether a session occupies a connector, including the time
+// before its transaction starts and while the driver unplugs afterwards.
+func (c *Charger) Busy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, conn := range c.connectors {
+		if conn.busy {
 			return true
 		}
 	}
@@ -202,10 +221,17 @@ func (c *Charger) setStatus(ctx context.Context, conn *Connector, status string)
 		return
 	}
 	conn.status = status
+	tx := conn.tx
 	c.mu.Unlock()
 	c.event("status:"+status, fmt.Sprintf("connector %d", conn.ID))
 	if c.Online() {
-		c.sendStatus(ctx, conn.ID)
+		c.sendStatus(ctx, conn.ID, false)
+	}
+	if tx != nil {
+		switch status {
+		case v16.StatusCharging, v16.StatusSuspendedEV, v16.StatusSuspendedEVSE:
+			c.adapter().chargingState(ctx, c, conn, tx, status)
+		}
 	}
 }
 
@@ -222,14 +248,14 @@ func (c *Charger) runSession(conn *Connector, o SessionOptions, remote bool) {
 	c.mu.Unlock()
 	c.setStatus(ctx, conn, v16.StatusPreparing)
 
+	ad := c.adapter()
 	if !remote || *c.p.AuthorizeRemoteTx {
-		var conf v16.AuthorizeConf
-		err := c.doCall(ctx, "Authorize", &v16.AuthorizeReq{IdTag: o.IDTag}, &conf)
+		status, err := ad.authorize(ctx, c, o.IDTag)
 		switch {
-		case err == nil && conf.IdTagInfo.Status == v16.AuthAccepted:
+		case err == nil && status == v16.AuthAccepted:
 			c.event("authorize_accepted", o.IDTag)
 		case err == nil:
-			c.event("authorize_rejected", fmt.Sprintf("%s: %s", o.IDTag, conf.IdTagInfo.Status))
+			c.event("authorize_rejected", fmt.Sprintf("%s: %s", o.IDTag, status))
 			c.hub.Inc(metrics.SessionsRejected, 1)
 			c.endSession(ctx, conn)
 			return
@@ -245,33 +271,21 @@ func (c *Charger) runSession(conn *Connector, o SessionOptions, remote bool) {
 
 	c.mu.Lock()
 	c.nextLocalTx++
-	tx := &Transaction{LocalID: c.nextLocalTx, IDTag: o.IDTag, Started: time.Now(), MeterStart: int(conn.energyWh)}
+	tx := &Transaction{LocalID: c.nextLocalTx, IDTag: o.IDTag, Started: time.Now(), MeterStart: int(conn.energyWh),
+		RemoteStartID: o.remoteStartID}
 	c.mu.Unlock()
-	startReq := &v16.StartTransactionReq{ConnectorId: conn.ID, IdTag: tx.IDTag, MeterStart: tx.MeterStart, Timestamp: tx.Started.UTC()}
-	var conf v16.StartTransactionConf
-	err := c.txCall(ctx, "StartTransaction", func() any { return startReq }, &conf, func(raw json.RawMessage) {
-		var late v16.StartTransactionConf
-		if json.Unmarshal(raw, &late) == nil {
-			c.mu.Lock()
-			tx.ID = late.TransactionId
-			c.mu.Unlock()
-			c.event("tx_confirmed", fmt.Sprintf("offline transaction got id %d", late.TransactionId))
-		}
-	})
+	status, err := ad.startTx(ctx, c, conn, tx)
 	switch {
 	case err == nil:
-		c.mu.Lock()
-		tx.ID = conf.TransactionId
-		c.mu.Unlock()
-		if conf.IdTagInfo.Status != v16.AuthAccepted {
-			c.event("tx_rejected", conf.IdTagInfo.Status)
+		if status != v16.AuthAccepted {
+			c.event("tx_rejected", status)
 			c.hub.Inc(metrics.SessionsRejected, 1)
 			c.stopTransaction(ctx, conn, tx, "DeAuthorized")
 			c.endSession(ctx, conn)
 			return
 		}
 	case errors.Is(err, ErrQueued) && *c.p.LocalAuthorizeOffline:
-		c.event("tx_started_offline", "StartTransaction queued")
+		c.event("tx_started_offline", "transaction start queued")
 	default:
 		if errors.Is(err, ErrQueued) {
 			err = ErrOffline
@@ -286,7 +300,7 @@ func (c *Charger) runSession(conn *Connector, o SessionOptions, remote bool) {
 	c.mu.Unlock()
 	c.hub.Inc(metrics.SessionsStarted, 1)
 	c.hub.ObserveSessionStart(time.Since(plugged))
-	c.event("tx_started", fmt.Sprintf("connector %d, transaction %d", conn.ID, tx.ID))
+	c.event("tx_started", fmt.Sprintf("connector %d, transaction %s", conn.ID, c.txID(tx)))
 	c.setStatus(ctx, conn, v16.StatusCharging)
 
 	reason := c.chargeLoop(ctx, conn, tx, o.Duration)
@@ -353,48 +367,39 @@ func (c *Charger) powerLocked(conn *Connector) float64 {
 	return p * (0.93 + rand.Float64()*0.05)
 }
 
-func (c *Charger) sendMeterValues(ctx context.Context, conn *Connector, tx *Transaction, power float64, at time.Time) {
+// txID returns the transaction id for logs ("pending" while unassigned).
+func (c *Charger) txID(tx *Transaction) string {
 	c.mu.Lock()
-	energy, soc := conn.energyWh, conn.soc
-	c.mu.Unlock()
-	mv := v16.MeterValue{Timestamp: at.UTC(), SampledValue: []v16.SampledValue{
-		{Value: strconv.FormatFloat(energy, 'f', 0, 64), Measurand: "Energy.Active.Import.Register", Unit: "Wh", Context: "Sample.Periodic"},
-		{Value: strconv.FormatFloat(power, 'f', 0, 64), Measurand: "Power.Active.Import", Unit: "W", Context: "Sample.Periodic"},
-		{Value: strconv.FormatFloat(soc, 'f', 0, 64), Measurand: "SoC", Unit: "Percent", Context: "Sample.Periodic"},
-	}}
-	err := c.txCall(ctx, "MeterValues", func() any {
-		c.mu.Lock()
-		id := tx.ID
-		c.mu.Unlock()
-		if id == 0 {
-			return nil
-		}
-		return &v16.MeterValuesReq{ConnectorId: conn.ID, TransactionId: &id, MeterValue: []v16.MeterValue{mv}}
-	}, nil, nil)
-	if err == nil {
-		c.event("meter_values_ok", fmt.Sprintf("%.0f Wh, %.0f W", energy, power))
+	defer c.mu.Unlock()
+	if tx.ID == "" {
+		return "pending"
+	}
+	return tx.ID
+}
+
+func (c *Charger) sample(conn *Connector, power float64, at time.Time, context string) meterSample {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return meterSample{at: at.UTC(), energyWh: conn.energyWh, powerW: power, soc: conn.soc, context: context}
+}
+
+func (c *Charger) sendMeterValues(ctx context.Context, conn *Connector, tx *Transaction, power float64, at time.Time) {
+	s := c.sample(conn, power, at, "Sample.Periodic")
+	if err := c.adapter().meterValues(ctx, c, conn, tx, s); err == nil {
+		c.event("meter_values_ok", fmt.Sprintf("%.0f Wh, %.0f W", s.energyWh, s.powerW))
 	}
 }
 
 func (c *Charger) stopTransaction(ctx context.Context, conn *Connector, tx *Transaction, reason string) {
 	c.mu.Lock()
 	faulted := conn.fault != ""
-	meterStop := int(conn.energyWh)
 	c.mu.Unlock()
 	if !faulted {
 		c.setStatus(ctx, conn, v16.StatusFinishing)
 	}
-	stopAt := time.Now().UTC()
-	err := c.txCall(ctx, "StopTransaction", func() any {
-		c.mu.Lock()
-		id := tx.ID
-		c.mu.Unlock()
-		if id == 0 {
-			return nil
-		}
-		return &v16.StopTransactionReq{TransactionId: id, IdTag: tx.IDTag, MeterStop: meterStop, Timestamp: stopAt, Reason: reason}
-	}, nil, nil)
-	detail := fmt.Sprintf("transaction %d, reason %s", tx.ID, reason)
+	s := c.sample(conn, 0, time.Now(), "Transaction.End")
+	err := c.adapter().stopTx(ctx, c, conn, tx, s, reason)
+	detail := fmt.Sprintf("transaction %s, reason %s", c.txID(tx), reason)
 	if err != nil {
 		detail += " (" + err.Error() + ")"
 	}

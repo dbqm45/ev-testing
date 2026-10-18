@@ -2,7 +2,7 @@ name: malformed_frame
 id: ERR-004
 category: Error Handling
 description: A truncated JSON frame does not kill the connection; the CPMS keeps answering.
-tags: [conformance-ocpp16]
+tags: [conformance-ocpp16, conformance-ocpp201]
 params:
   percentage: "20%"
 actions:

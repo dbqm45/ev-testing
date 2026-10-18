@@ -48,7 +48,7 @@ integracji ani zmian w kodzie. Wszystko, co dotyczy połączenia, jest w sekcji 
 
 ```
 evtest (wirtualne ładowarki)                       Twój CPMS
- EVT-00001 ─┐  1) OCPP 1.6 przez WebSocket          ┌─ endpoint OCPP
+ EVT-00001 ─┐  1) OCPP 1.6/2.0.1 przez WebSocket    ┌─ endpoint OCPP
  EVT-00002 ─┼─────────────────────────────────────▶ │  (zawsze potrzebny)
  …          │                                       │
  evtest ────┴─────────────────────────────────────▶ └─ REST API
@@ -101,7 +101,7 @@ utrzymuje). Kolumna „Bez tego” mówi, co się stanie, jeśli odpowiedzi nie 
 | # | Pytanie | Gdzie w YAML | Bez tego |
 |---|---|---|---|
 | 1 | Jaki jest adres endpointu OCPP dla ładowarek (np. `wss://cpms-staging.firma.pl/ocpp/{id}`) i czy jest środowisko testowe/staging? | `target.url` | nie da się testować |
-| 2 | Którą wersję OCPP obsługuje? `evtest` obsługuje dziś **OCPP 1.6J** (2.0.1 jest na roadmapie). | `target.protocol` | przy samym 2.0.1 – na razie nie przetestujesz |
+| 2 | Którą wersję OCPP obsługuje? `evtest` obsługuje **OCPP 1.6J i 2.0.1**; nie wiesz – ustaw `auto` i sprawdź w raporcie, co wybrał CPMS ([protocols.md](protocols.md)). | `target.protocol` (albo `protocol` per model) | CPMS obsługuje inną wersję (np. 2.1) – zdarzenie `subprotocol_mismatch` |
 | 3 | Czy CPMS przyjmuje nieznane ładowarki, czy trzeba je wcześniej zarejestrować? Jaki format ID akceptuje? | `fleet.id_prefix`, `target.provision` | ładowarki zostaną odrzucone (`boot_rejected` / błąd połączenia) |
 | 4 | Jak uwierzytelnia ładowarki? (brak, Basic Auth – security profile 1, TLS – profile 2, certyfikaty klienta – profile 3) | `target.headers`, `wss://` | połączenia odrzucone (HTTP 401/403) |
 | 5 | Jak autoryzuje tagi RFID? Czy są tagi testowe albo API do ich zakładania? | `fleet.id_tags`, `target.provision` | sesje odrzucane (`authorize_rejected`) |
@@ -271,7 +271,7 @@ w kontenerze Dockera. Skrypt dba o to, żeby działało to tak samo jak lokalnie
 | `connect_failed` u wszystkich ładowarek | zły `target.url`, brak dostępu sieciowego, CPMS nie działa |
 | `connect_failed: HTTP 401/403` | uwierzytelnianie ładowarek (pytanie 4) |
 | `connect_failed: HTTP 404` | zła ścieżka endpointu OCPP |
-| `subprotocol_mismatch` | CPMS nie negocjuje `ocpp1.6` (np. obsługuje tylko 2.0.1) |
+| `subprotocol_mismatch` | CPMS nie wybrał żadnej z oferowanych wersji (np. `target.protocol: ocpp1.6`, a CPMS obsługuje tylko 2.0.1) – ustaw właściwą wersję albo `auto` |
 | `boot_rejected` / `boot_pending` | CPMS nie zna stacji – rejestracja (pytanie 3) |
 | `authorize_rejected` | nieznany tag RFID (pytanie 5) |
 | `cpms_command:…:failed` | błąd API CPMS – szczegóły w komunikacie checka |
