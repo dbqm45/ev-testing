@@ -167,3 +167,64 @@ jobs:
           node scripts/release-notes.js "$VERSION" > notes.md
           # --verify-tag: never let gh create the tag itself; it must be the one made by the tag job.
           gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file notes.md
+
+  # Binaries for CI systems without Go (GitLab, Jenkins, Azure DevOps): attached to the GitHub Release.
+  binaries:
+    needs: [prepare, github-release]
+    if: ${{ !cancelled() && needs.prepare.outputs.new == 'true' && needs.github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*}; arch=${target#*/}; name="evtest_${VERSION}_${os}_${arch}"; exe=evtest
+            [ "$os" = windows ] && exe=evtest.exe
+            mkdir -p "build/$name"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "build/$name/$exe" ./cmd/evtest
+            cp README.md CHANGELOG.md "build/$name/"
+            if [ "$os" = windows ]; then (cd build && zip -qr "../dist/$name.zip" "$name"); else tar -C build -czf "dist/$name.tar.gz" "$name"; fi
+          done
+          (cd dist && sha256sum * > checksums.txt)
+          gh release upload "v$VERSION" dist/* --clobber
+
+  # Docker image ghcr.io/<owner>/ev-testing:X.Y.Z (and :X.Y, :latest) for container based CI.
+  image:
+    needs: [prepare, verify, tag]
+    if: ${{ !cancelled() && needs.prepare.outputs.new == 'true' && needs.verify.result == 'success' && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            -t "$image:$VERSION" -t "$image:${VERSION%.*}" -t "$image:latest" .
+          [ "$(docker run --rm "$image:$VERSION" version)" = "evtest $VERSION" ]
+          docker push --all-tags "$image"

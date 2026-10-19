@@ -49,6 +49,8 @@ Usage:
   evtest scenarios [-suite name]            list the scenario library
   evtest compare   baseline.json candidate.json [--tolerance 20%]
                                             differential test of two runs
+  evtest summary   [--baseline b.json] result.json
+                                            Markdown summary for PR comments and CI job summaries
   evtest capacity  -f test.yaml --sizes 100,1000,5000
                                             find the fleet size where the CPMS breaks
   evtest matrix    -f matrix.yaml           CPMS version × charger model compatibility
@@ -91,6 +93,8 @@ func main() {
 		code = cmdDemo(ctx, args)
 	case "certs":
 		code = cmdCerts(args)
+	case "summary":
+		code = cmdSummary(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	case "version", "--version":

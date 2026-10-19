@@ -1,0 +1,43 @@
+# .github/workflows/evtest.yml in the CPMS repository.
+#
+# Pull requests: deploy the CPMS change to a test environment, run a smoke
+# test with a virtual fleet, compare with the last run on main and comment
+# the result on the pull request. main: the full release gate; its report
+# becomes the baseline for later pull requests. Details: docs/ci.md.
+name: evtest
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read          # download the baseline report from main
+  pull-requests: write   # summary comment
+
+jobs:
+  evtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Your CPMS under test, e.g. an ephemeral environment of this PR.
+      - name: Start the CPMS
+        run: docker compose -f deploy/ephemeral.yml up -d --wait
+
+      - uses: dbqm45/ev-testing@v0.1     # pin a release tag (or a commit SHA)
+        with:
+          definition: ${{ github.event_name == 'pull_request' && 'evtest/smoke.yaml' || 'evtest/release.yaml' }}
+          target-url: ws://localhost:8180/ocpp
+          baseline-branch: main
+          tolerance: 20%
+        env:
+          # Read by ${...} in the definition (passwords, API tokens).
+          CPMS_CP_SECRET: ${{ secrets.CPMS_CP_SECRET }}
+          CPMS_API_TOKEN: ${{ secrets.CPMS_API_TOKEN }}
+
+      - name: CPMS logs on failure
+        if: failure()
+        run: docker compose -f deploy/ephemeral.yml logs --tail 500
