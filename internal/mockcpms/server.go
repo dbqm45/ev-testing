@@ -7,6 +7,9 @@ package mockcpms
 
 import (
 	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -56,6 +59,19 @@ type Options struct {
 	// as many CSMS do.
 	BaseReportOnBoot bool
 
+	// Password requires HTTP Basic auth (security profiles 1 and 2): user =
+	// charge point id, password = this value with "{id}" replaced by the id.
+	// The password command changes it per charger.
+	Password string
+	// TLS serves wss (security profiles 2 and 3). With ClientAuth set to
+	// require a certificate, its common name must be the charge point id.
+	TLS *tls.Config
+
+	// FirmwareSize is the size of files served at /firmware/{name} (default
+	// 128 KiB); FirmwareErrorRate answers that many downloads with HTTP 500.
+	FirmwareSize      int
+	FirmwareErrorRate float64
+
 	Logger *slog.Logger
 }
 
@@ -69,10 +85,13 @@ type Server struct {
 	msgIn     atomic.Int64
 	msgOut    atomic.Int64
 	rejected  atomic.Int64
+	authFails atomic.Int64
+	fwServed  atomic.Int64
 
-	mu       sync.Mutex
-	sessions map[string]*session
-	txs      map[string]*txInfo
+	mu        sync.Mutex
+	sessions  map[string]*session
+	txs       map[string]*txInfo
+	passwords map[string]string // passwords changed by the password command
 }
 
 type txInfo struct {
@@ -104,6 +123,8 @@ type session struct {
 	lastSeen   time.Time
 	connectors map[int]string
 	report     *ReportInfo // last device model report (OCPP 2.0.1 NotifyReport)
+	fwStatus   string
+	secEvents  []string
 }
 
 // New creates a server.
@@ -123,7 +144,10 @@ func New(opts Options) *Server {
 	if len(opts.Protocols) == 0 {
 		opts.Protocols = []string{v201.Protocol, v16.Protocol}
 	}
-	s := &Server{opts: opts, sessions: map[string]*session{}, txs: map[string]*txInfo{}}
+	if opts.FirmwareSize <= 0 {
+		opts.FirmwareSize = 128 << 10
+	}
+	s := &Server{opts: opts, sessions: map[string]*session{}, txs: map[string]*txInfo{}, passwords: map[string]string{}}
 	s.upgrader = websocket.Upgrader{
 		Subprotocols:    opts.Protocols,
 		CheckOrigin:     func(*http.Request) bool { return true },
@@ -142,13 +166,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/chargers", s.handleList)
 	mux.HandleFunc("GET /api/transactions", s.handleTransactions)
 	mux.HandleFunc("POST /api/chargers/{id}/{command}", s.handleCommand)
+	mux.HandleFunc("GET /firmware/{name}", s.handleFirmware)
 	mux.HandleFunc("/", s.handleOCPP)
 	return mux
 }
 
 // ListenAndServe serves on addr until ctx is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
-	hs := &http.Server{Addr: addr, Handler: s.Handler()}
+	hs := &http.Server{Addr: addr, Handler: s.Handler(), TLSConfig: s.opts.TLS}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -156,7 +181,12 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		hs.Shutdown(sctx)
 		s.closeAll()
 	}()
-	err := hs.ListenAndServe()
+	var err error
+	if s.opts.TLS != nil {
+		err = hs.ListenAndServeTLS("", "") // certificates come from TLSConfig
+	} else {
+		err = hs.ListenAndServe()
+	}
 	if err == http.ErrServerClosed {
 		return nil
 	}
@@ -186,6 +216,15 @@ func (s *Server) handleOCPP(w http.ResponseWriter, r *http.Request) {
 	id := path.Base(strings.TrimSuffix(r.URL.Path, "/"))
 	if id == "" || id == "/" || id == "." {
 		http.Error(w, "missing charge point id", http.StatusNotFound)
+		return
+	}
+	if status, why := s.authenticate(r, id); status != 0 {
+		s.authFails.Add(1)
+		s.opts.Logger.Info("rejecting charge point", "id", id, "reason", why)
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `Basic realm="OCPP"`)
+		}
+		http.Error(w, why, status)
 		return
 	}
 	s.mu.Lock()
@@ -227,6 +266,55 @@ func (s *Server) handleOCPP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	s.opts.Logger.Debug("charge point disconnected", "id", id)
+}
+
+// password returns the Basic auth password expected from a charge point.
+func (s *Server) password(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if pw, ok := s.passwords[id]; ok {
+		return pw
+	}
+	return strings.ReplaceAll(s.opts.Password, "{id}", id)
+}
+
+// authenticate applies the security profile checks: Basic auth and the
+// client certificate's common name. It returns an HTTP status (0 = ok).
+func (s *Server) authenticate(r *http.Request, id string) (int, string) {
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		if cn := r.TLS.PeerCertificates[0].Subject.CommonName; cn != id {
+			return http.StatusForbidden, fmt.Sprintf("client certificate is for %q, not %q", cn, id)
+		}
+	}
+	if s.opts.Password == "" {
+		return 0, ""
+	}
+	user, pass, ok := r.BasicAuth()
+	switch {
+	case !ok:
+		return http.StatusUnauthorized, "basic auth required"
+	case user != id:
+		return http.StatusUnauthorized, "basic auth user must be the charge point id"
+	case subtle.ConstantTimeCompare([]byte(pass), []byte(s.password(id))) != 1:
+		return http.StatusUnauthorized, "wrong password"
+	}
+	return 0, ""
+}
+
+func (s *Server) handleFirmware(w http.ResponseWriter, r *http.Request) {
+	if s.opts.FirmwareErrorRate > 0 && rand.Float64() < s.opts.FirmwareErrorRate {
+		http.Error(w, "injected firmware server error", http.StatusInternalServerError)
+		return
+	}
+	s.fwServed.Add(1)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprint(s.opts.FirmwareSize))
+	chunk := make([]byte, 32<<10)
+	for left := s.opts.FirmwareSize; left > 0; left -= len(chunk) {
+		if _, err := w.Write(chunk[:min(len(chunk), left)]); err != nil {
+			return
+		}
+	}
 }
 
 func (ss *session) serve() {
@@ -471,8 +559,28 @@ func (ss *session) dispatch16(msg *ocpp.Message) (any, *ocpp.CallError) {
 		return v16.StatusNotificationConf{}, nil
 	case "DataTransfer":
 		return v16.DataTransferConf{Status: "Accepted"}, nil
-	default: // DiagnosticsStatusNotification, FirmwareStatusNotification
+	case "FirmwareStatusNotification", "SecurityEventNotification":
+		ss.recordStatus(msg)
 		return struct{}{}, nil
+	default: // DiagnosticsStatusNotification
+		return struct{}{}, nil
+	}
+}
+
+// recordStatus keeps the firmware status and security events of a charger
+// (same fields in OCPP 1.6 and 2.0.1).
+func (ss *session) recordStatus(msg *ocpp.Message) {
+	var p struct{ Status, Type string }
+	_ = json.Unmarshal(msg.Payload, &p)
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if msg.Action == "FirmwareStatusNotification" {
+		ss.fwStatus = p.Status
+		return
+	}
+	ss.secEvents = append(ss.secEvents, p.Type)
+	if len(ss.secEvents) > 20 {
+		ss.secEvents = ss.secEvents[1:]
 	}
 }
 
@@ -591,6 +699,9 @@ func (ss *session) dispatch201(msg *ocpp.Message) (any, *ocpp.CallError) {
 		}
 		ss.mu.Unlock()
 		return v201.NotifyReportResponse{}, nil
+	case "FirmwareStatusNotification", "SecurityEventNotification":
+		ss.recordStatus(msg)
+		return struct{}{}, nil
 	default: // MeterValues, NotifyEvent, status notifications
 		return struct{}{}, nil
 	}
@@ -667,6 +778,9 @@ type ChargerInfo struct {
 	LastSeen   time.Time      `json:"last_seen"`
 	Connectors map[int]string `json:"connectors"`
 	Report     *ReportInfo    `json:"report,omitempty"`
+	// FirmwareStatus is the last FirmwareStatusNotification.
+	FirmwareStatus string   `json:"firmware_status,omitempty"`
+	SecurityEvents []string `json:"security_events,omitempty"`
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -679,7 +793,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 			conns[k] = v
 		}
 		out = append(out, ChargerInfo{ID: ss.id, Protocol: ss.proto, Vendor: ss.vendor, Model: ss.model, Firmware: ss.firmware,
-			Booted: ss.booted, Connected: ss.connected, LastSeen: ss.lastSeen, Connectors: conns, Report: ss.report.copy()})
+			Booted: ss.booted, Connected: ss.connected, LastSeen: ss.lastSeen, Connectors: conns, Report: ss.report.copy(),
+			FirmwareStatus: ss.fwStatus, SecurityEvents: slices.Clone(ss.secEvents)})
 		ss.mu.Unlock()
 	}
 	s.mu.Unlock()
@@ -706,6 +821,9 @@ type commandBody struct {
 	Type          string          `json:"type"`
 	LimitW        float64         `json:"limitW"`
 	Message       string          `json:"message"`
+	Location      string          `json:"location"` // firmware: file URL (default: served by the mock)
+	Version       string          `json:"version"`  // firmware: version in the default file name
+	Password      string          `json:"password"` // password: new Basic auth password (default: random)
 	Key           string          `json:"key"`
 	Value         string          `json:"value"`
 }
@@ -725,9 +843,10 @@ func (b commandBody) transactionID() string {
 
 // handleCommand implements POST /api/chargers/{id}/{command} with commands
 // remote-start, remote-stop, reset, unlock, charging-profile,
-// clear-charging-profile, trigger, configuration, availability and report
+// clear-charging-profile, trigger, configuration, availability, report
 // (GetBaseReport; type = FullInventory, ConfigurationInventory or
-// SummaryInventory). The
+// SummaryInventory), firmware (UpdateFirmware; location or version) and
+// password (a new Basic auth password, applied once the charger accepts it). The
 // request is translated to the OCPP version the charger is connected with.
 func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	id, command := r.PathValue("id"), r.PathValue("command")
@@ -761,6 +880,23 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	if body.IDTag == "" {
 		body.IDTag = "REMOTE-" + id
 	}
+	switch command {
+	case "firmware":
+		if body.Location == "" {
+			if body.Version == "" {
+				body.Version = "9.0.0"
+			}
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			body.Location = fmt.Sprintf("%s://%s/firmware/evtest-%s.bin", scheme, r.Host, body.Version)
+		}
+	case "password":
+		if body.Password == "" {
+			body.Password = randomPassword()
+		}
+	}
 	build := s.command16
 	if ss.is201() {
 		build = s.command201
@@ -771,6 +907,11 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.Call(r.Context(), id, action, payload)
+	if err == nil && command == "password" && strings.Contains(string(resp), `"Accepted"`) {
+		s.mu.Lock()
+		s.passwords[id] = body.Password
+		s.mu.Unlock()
+	}
 	switch {
 	case err == errNotConnected:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
@@ -818,6 +959,12 @@ func (s *Server) command16(command string, body commandBody, txID string) (strin
 		return "ClearChargingProfile", v16.ClearChargingProfileReq{}, true
 	case "trigger":
 		return "TriggerMessage", v16.TriggerMessageReq{RequestedMessage: body.Message}, true
+	case "firmware":
+		retries, interval := 3, 5
+		return "UpdateFirmware", v16.UpdateFirmwareReq{Location: body.Location, RetrieveDate: time.Now().UTC(),
+			Retries: &retries, RetryInterval: &interval}, true
+	case "password": // security extension: the password, hex encoded
+		return "ChangeConfiguration", v16.ChangeConfigurationReq{Key: "AuthorizationKey", Value: hex.EncodeToString([]byte(body.Password))}, true
 	case "report": // OCPP 1.6 has no device model; GetConfiguration returns all keys
 		return "GetConfiguration", v16.GetConfigurationReq{}, true
 	case "configuration":
@@ -878,6 +1025,13 @@ func (s *Server) command201(command string, body commandBody, txID string) (stri
 		return "ClearChargingProfile", v201.ClearChargingProfileRequest{}, true
 	case "trigger":
 		return "TriggerMessage", v201.TriggerMessageRequest{RequestedMessage: body.Message}, true
+	case "firmware":
+		retries, interval := 3, 5
+		return "UpdateFirmware", v201.UpdateFirmwareRequest{RequestId: int(s.reportSeq.Add(1)), Retries: &retries,
+			RetryInterval: &interval, Firmware: v201.Firmware{Location: body.Location, RetrieveDateTime: time.Now().UTC()}}, true
+	case "password":
+		return "SetVariables", v201.SetVariablesRequest{SetVariableData: []v201.SetVariableData{{AttributeValue: body.Password,
+			Component: v201.Component{Name: "SecurityCtrlr"}, Variable: v201.Variable{Name: "BasicAuthPassword"}}}}, true
 	case "report":
 		if body.Type == "" {
 			body.Type = v201.ReportFullInventory
@@ -917,6 +1071,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE mockcpms_messages_received_total counter\nmockcpms_messages_received_total %d\n", s.msgIn.Load())
 	fmt.Fprintf(w, "# TYPE mockcpms_messages_sent_total counter\nmockcpms_messages_sent_total %d\n", s.msgOut.Load())
 	fmt.Fprintf(w, "# TYPE mockcpms_rejected_connections_total counter\nmockcpms_rejected_connections_total %d\n", s.rejected.Load())
+	fmt.Fprintf(w, "# TYPE mockcpms_auth_failures_total counter\nmockcpms_auth_failures_total %d\n", s.authFails.Load())
+	fmt.Fprintf(w, "# TYPE mockcpms_firmware_downloads_total counter\nmockcpms_firmware_downloads_total %d\n", s.fwServed.Load())
 	fmt.Fprintf(w, "# TYPE mockcpms_transactions_total counter\nmockcpms_transactions_total %d\n", s.txSeq.Load())
 }
 
@@ -924,4 +1080,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+func randomPassword() string {
+	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 24)
+	for i := range b {
+		b[i] = alphabet[rand.IntN(len(alphabet))]
+	}
+	return string(b)
 }

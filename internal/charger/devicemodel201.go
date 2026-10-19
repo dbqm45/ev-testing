@@ -27,6 +27,7 @@ type dmVariable struct {
 	values    string  // valuesList of OptionList / MemberList
 	maxLimit  float64 // 0 = none
 	writable  bool
+	writeOnly bool   // e.g. passwords: never reported, GetVariables is rejected
 	key       string // configuration key of a writable variable
 }
 
@@ -64,18 +65,24 @@ func (v dmVariable) matchesVariable(name, instance string) bool {
 
 func (v dmVariable) reportData() v201.ReportData {
 	mutability := "ReadOnly"
-	if v.writable {
+	switch {
+	case v.writeOnly:
+		mutability = "WriteOnly"
+	case v.writable:
 		mutability = "ReadWrite"
 	}
-	value := v.value
+	attr := v201.VariableAttribute{Type: "Actual", Mutability: mutability, Persistent: true}
+	if !v.writeOnly {
+		value := v.value
+		attr.Value = &value
+	}
 	ch := &v201.VariableCharacteristics{DataType: v.dataType, Unit: v.unit, ValuesList: v.values}
 	if v.maxLimit > 0 {
 		limit := v.maxLimit
 		ch.MaxLimit = &limit
 	}
 	return v201.ReportData{Component: v.componentType(), Variable: v201.Variable{Name: v.variable, Instance: v.instance},
-		VariableAttribute:       []v201.VariableAttribute{{Type: "Actual", Value: &value, Mutability: mutability, Persistent: true}},
-		VariableCharacteristics: ch}
+		VariableAttribute: []v201.VariableAttribute{attr}, VariableCharacteristics: ch}
 }
 
 func boolString(b bool) string { return strconv.FormatBool(b) }
@@ -108,7 +115,7 @@ func (c *Charger) deviceModel() []dmVariable {
 	ro("ChargingStation", "Available", "boolean", "true")
 	ro("ChargingStation", "Problem", "boolean", boolString(faulted))
 	ro("ChargingStation", "SupplyPhases", "integer", strconv.Itoa(p.Phases))
-	ro("Controller", "FirmwareVersion", "string", p.Firmware)
+	ro("Controller", "FirmwareVersion", "string", c.firmware)
 	ro("Controller", "SerialNumber", "string", "SN-"+c.opts.ID)
 
 	connectorType := "cType2"
@@ -157,6 +164,11 @@ func (c *Charger) deviceModel() []dmVariable {
 	rw("AuthCtrlr", "LocalAuthorizeOffline", "boolean", "", "LocalAuthorizeOffline")
 	rw("TxCtrlr", "EVConnectionTimeOut", "integer", "s", "ConnectionTimeOut")
 	rw("TxCtrlr", "StopTxOnInvalidId", "boolean", "", "StopTransactionOnInvalidId")
+	ro("SecurityCtrlr", "SecurityProfile", "integer", strconv.Itoa(c.opts.Security.Profile))
+	ro("SecurityCtrlr", "Identity", "string", c.opts.ID)
+	ro("SecurityCtrlr", "OrganizationName", "string", c.opts.Security.Organization)
+	add(dmVariable{component: "SecurityCtrlr", variable: "BasicAuthPassword", dataType: "string",
+		writable: true, writeOnly: true, key: "BasicAuthPassword"})
 	ro("SmartChargingCtrlr", "Enabled", "boolean", "true")
 	add(dmVariable{component: "SmartChargingCtrlr", variable: "RateUnit", dataType: "MemberList", values: "A,W", value: "A,W"})
 	for _, inst := range []string{"GetReport", "GetVariables", "SetVariables"} {

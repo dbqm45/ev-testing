@@ -1,0 +1,33 @@
+name: firmware_bricked
+id: FW-003
+category: Firmware
+description: Part of a firmware rollout never boots again (bricked chargers); the CPMS must see them go offline and accept them when they recover with the old firmware.
+tags: [firmware, chaos]
+requires: [update_firmware]
+params:
+  percentage: "5%"
+  outage: "20s"
+actions:
+  - at: 0s
+    action: firmware_fault
+    fault: bricked
+    where: idle
+    percentage: "{{.percentage}}"
+    duration: "{{.outage}}"
+    save_as: bricked
+  - at: 1s
+    action: cpms_command
+    command: update_firmware
+    group: bricked
+  - at: 1s
+    action: expect
+    name: rollout bricks the chargers
+    group: bricked
+    expect: { event: firmware_bricked }
+    within: 60s
+  - at: '{{.outage}}'
+    action: expect
+    name: recovered chargers accepted again
+    group: bricked
+    expect: { event: "firmware:InstallationFailed" }
+    within: 60s

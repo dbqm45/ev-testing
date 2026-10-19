@@ -73,6 +73,8 @@ CPMS nie wybrał żadnej z oferowanych wersji (ładowarka wtedy próbuje swojej 
 | odblokowanie złącza | `UnlockConnector` (kończy sesję) | `UnlockConnector` (`OngoingAuthorizedTransaction`, gdy trwa transakcja) |
 | smart charging | `SetChargingProfile`, `ClearChargingProfile`, `GetCompositeSchedule` | to samo w schemacie 2.0.1 (`ChargingStationMaxProfile`, `TxDefaultProfile`, `TxProfile`) |
 | konfiguracja | `GetConfiguration` / `ChangeConfiguration` | `GetVariables` / `SetVariables` (patrz niżej) |
+| aktualizacja firmware | `UpdateFirmware` → `FirmwareStatusNotification` | to samo (+ `requestId`, `installDateTime`, statusy `DownloadScheduled`, `InstallScheduled`, `InstallRebooting`, `InvalidSignature`) – [firmware.md](firmware.md) |
+| bezpieczeństwo | Security Profiles 1–3, `AuthorizationKey`, `SecurityEventNotification` | Security Profiles 1–3, `SecurityCtrlr.BasicAuthPassword`, `SecurityEventNotification` – [security.md](security.md) |
 | raport modelu urządzenia | – (`GetConfiguration` zwraca wszystkie klucze) | `GetBaseReport` / `GetReport` → `NotifyReport` (patrz niżej) |
 | pozostałe | `TriggerMessage`, `ChangeAvailability`, `ClearCache`, `GetLocalListVersion`, `DataTransfer` | to samo w schemacie 2.0.1 |
 | nieobsługiwane akcje | `CALLERROR NotImplemented` | `CALLERROR NotImplemented` |
@@ -162,8 +164,9 @@ wynegocjowany protokół każdej ładowarki i podsumowanie jej ostatniego raport
 
 ## Ograniczenia (świadome uproszczenia)
 
-- 2.0.1: brak Security Profiles 2/3 (certyfikaty klienta), monitoringu zmiennych
-  (`SetVariableMonitoring`, `NotifyEvent` z monitorów), rezerwacji, lokalnej listy autoryzacji, aktualizacji firmware i logów, kosztów (`CostUpdated`).
+- 2.0.1: brak zarządzania certyfikatami przez OCPP (`SignCertificate`, `InstallCertificate`…),
+  monitoringu zmiennych (`SetVariableMonitoring`, `NotifyEvent` z monitorów), rezerwacji, lokalnej
+  listy autoryzacji, logów diagnostycznych, kosztów (`CostUpdated`).
   Ładowarka po każdym połączeniu wysyła `BootNotification` (także po samej utracie sieci).
 - Flota mieszana działa w jednym przebiegu, ale porównanie `compare` dwóch przebiegów z różnymi
   wersjami porównuje też różne nazwy akcji (`StartTransaction` vs `TransactionEvent`).

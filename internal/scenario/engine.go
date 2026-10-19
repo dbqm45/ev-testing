@@ -2,6 +2,8 @@ package scenario
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +56,9 @@ type Engine struct {
 	// estimates[i] is the expected length of scenario i+1 (bootstrap first),
 	// used for the overall progress percentage.
 	estimates []time.Duration
+	// api calls target.commands and provisioning; it trusts
+	// target.security.ca_file in addition to the system roots.
+	api *http.Client
 }
 
 func newRunID() string {
@@ -93,7 +99,11 @@ func newEngine(def *Definition, opts Options) (*Engine, []Scenario, error) {
 	for _, sc := range scenarios {
 		e.estimates = append(e.estimates, e.estimateDuration(sc))
 	}
-	e.fleet, err = fleet.New(def.Fleet, fleet.Target{URL: def.Target.URL, Protocol: def.Target.Protocol, Headers: def.Target.Headers},
+	if e.api, err = apiClient(def.Target.Security); err != nil {
+		return nil, nil, err
+	}
+	e.fleet, err = fleet.New(def.Fleet, fleet.Target{URL: def.Target.URL, Protocol: def.Target.Protocol, Headers: def.Target.Headers,
+		Security: def.Target.Security},
 		e.hub, e.runID, def.Settings.Seed, opts.Tracer)
 	if err != nil {
 		return nil, nil, err
@@ -264,6 +274,9 @@ type run struct {
 	groups map[string][]*charger.Charger
 	checks []report.Check
 	log    []report.LogEntry
+	// passwords keeps the original password of chargers changed by
+	// set_password, restored when the action is reverted.
+	passwords map[string]string
 }
 
 func (r *run) addCheck(c report.Check) {
@@ -304,6 +317,12 @@ func (e *Engine) runScenario(ctx context.Context, sc Scenario) *report.ScenarioR
 		return sr
 	}
 
+	if len(sc.SecurityProfiles) > 0 && !slices.Contains(sc.SecurityProfiles, e.def.Target.Security.Profile) {
+		sr.Checks = []report.Check{{Name: "prerequisites", Kind: "action", Status: report.Skip,
+			Message: fmt.Sprintf("skipped: needs security profile %v, target uses %d", sc.SecurityProfiles, e.def.Target.Security.Profile)}}
+		e.printChecks(sr)
+		return sr
+	}
 	if len(sc.Protocols) > 0 {
 		spoken := e.fleet.Protocols()
 		if !slices.ContainsFunc(sc.Protocols, func(p string) bool { return spoken[p] > 0 }) {
@@ -371,15 +390,24 @@ func (e *Engine) recover(ctx context.Context, r *run) report.Check {
 	for _, c := range e.fleet.Chargers {
 		c.Link().Set(netfaultHealthy)
 		c.ClearFault()
+		c.ClearFirmwareFault()
 		c.SuspendEV(false)
 		c.StopSession(0)
 	}
+	r.mu.Lock()
+	for id, pw := range r.passwords { // set_password without duration
+		if c := e.fleet.Get(id); c != nil {
+			c.SetPassword(pw)
+		}
+	}
+	r.passwords = nil
+	r.mu.Unlock()
 	want := e.def.Settings.StartupOnline.Fraction()
 	deadline := start.Add(e.def.Settings.RecoveryTimeout)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		busy := false
 		for _, c := range e.fleet.Chargers {
-			if c.Charging() || c.QueueLen() > 0 {
+			if c.Charging() || c.QueueLen() > 0 || c.FirmwareBusy() {
 				busy = true
 				break
 			}
@@ -452,4 +480,29 @@ func sleepUntil(ctx context.Context, t time.Time) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// apiClient is the HTTP client for the CPMS API. A CPMS test environment
+// often uses one private CA for OCPP and its API, so target.security.ca_file
+// is trusted for both.
+func apiClient(sec fleet.SecuritySpec) (*http.Client, error) {
+	if sec.CAFile == "" && !sec.InsecureSkipVerify {
+		return http.DefaultClient, nil
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil {
+		roots = x509.NewCertPool()
+	}
+	if sec.CAFile != "" {
+		data, err := os.ReadFile(sec.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("target.security.ca_file: %w", err)
+		}
+		if !roots.AppendCertsFromPEM(data) {
+			return nil, fmt.Errorf("target.security.ca_file: %s contains no PEM certificate", sec.CAFile)
+		}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{RootCAs: roots, InsecureSkipVerify: sec.InsecureSkipVerify}
+	return &http.Client{Transport: tr}, nil
 }

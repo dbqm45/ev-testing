@@ -30,6 +30,10 @@ type Profile struct {
 	ReconnectMin  time.Duration `yaml:"reconnect_min" json:"reconnect_min"`
 	ReconnectMax  time.Duration `yaml:"reconnect_max" json:"reconnect_max"`
 	BootDelay     time.Duration `yaml:"boot_delay" json:"boot_delay"`
+	// FirmwareDownloadTime simulates downloads from non-HTTP locations;
+	// FirmwareInstallTime is how long installing takes.
+	FirmwareDownloadTime time.Duration `yaml:"firmware_download_time" json:"firmware_download_time"`
+	FirmwareInstallTime  time.Duration `yaml:"firmware_install_time" json:"firmware_install_time"`
 
 	// AuthorizeRemoteTx: send Authorize before a remotely started transaction.
 	AuthorizeRemoteTx *bool `yaml:"authorize_remote_tx" json:"authorize_remote_tx,omitempty"`
@@ -123,6 +127,12 @@ func (p Profile) Merge(o Profile) Profile {
 	if o.BootDelay > 0 {
 		p.BootDelay = o.BootDelay
 	}
+	if o.FirmwareDownloadTime > 0 {
+		p.FirmwareDownloadTime = o.FirmwareDownloadTime
+	}
+	if o.FirmwareInstallTime > 0 {
+		p.FirmwareInstallTime = o.FirmwareInstallTime
+	}
 	if o.AuthorizeRemoteTx != nil {
 		p.AuthorizeRemoteTx = o.AuthorizeRemoteTx
 	}
@@ -142,6 +152,7 @@ func (p Profile) WithDefaults() Profile {
 		Connectors: 1, MaxPowerW: 22000, Phases: 3, Voltage: 230, EVBatteryWh: 60000,
 		MeterInterval: 15 * time.Second, PingInterval: 30 * time.Second, CallTimeout: 15 * time.Second,
 		ReconnectMin: time.Second, ReconnectMax: 30 * time.Second, BootDelay: 2 * time.Second,
+		FirmwareDownloadTime: 2 * time.Second, FirmwareInstallTime: 3 * time.Second,
 		AuthorizeRemoteTx: boolPtr(false), LocalAuthorizeOffline: boolPtr(true), OfflineQueueSize: 1000,
 	}.Merge(p)
 }

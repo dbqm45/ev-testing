@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +27,7 @@ import (
 	"github.com/dbqm45/ev-testing/internal/fleet"
 	"github.com/dbqm45/ev-testing/internal/mockcpms"
 	"github.com/dbqm45/ev-testing/internal/netfault"
+	"github.com/dbqm45/ev-testing/internal/pki"
 	"github.com/dbqm45/ev-testing/internal/report"
 	"github.com/dbqm45/ev-testing/internal/scenario"
 	"github.com/dbqm45/ev-testing/internal/units"
@@ -54,6 +56,7 @@ Usage:
   evtest proxy     --listen :9100 --upstream cpms:9000 [--api :9101]
                                             fault injection proxy for real chargers
   evtest demo      [--buggy]                end-to-end demo against an in-process mock CPMS
+  evtest certs     [--out certs]            test CA and server certificate for Security Profiles 2/3
 
 Run "evtest <command> -h" for the flags of a command.
 `
@@ -86,6 +89,8 @@ func main() {
 		code = cmdProxy(ctx, args)
 	case "demo":
 		code = cmdDemo(ctx, args)
+	case "certs":
+		code = cmdCerts(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	case "version", "--version":
@@ -522,7 +527,12 @@ func cmdMock(ctx context.Context, args []string) int {
 	}
 	opts.Logger = newLogger(*verbose)
 	srv := mockcpms.New(opts)
-	fmt.Printf("mock CPMS (%s) listening on %s\n  OCPP:    ws://localhost%s/ocpp/{chargePointId}\n  API:     http://localhost%s/api/chargers\n  metrics: http://localhost%s/metrics\n", strings.Join(opts.Protocols, ", "), *addr, *addr, *addr, *addr)
+	ws, web := "ws", "http"
+	if opts.TLS != nil {
+		ws, web = "wss", "https"
+	}
+	fmt.Printf("mock CPMS (%s) listening on %s\n  OCPP:    %s://localhost%s/ocpp/{chargePointId}\n  API:     %s://localhost%s/api/chargers\n  metrics: %s://localhost%s/metrics\n",
+		strings.Join(opts.Protocols, ", "), *addr, ws, *addr, web, *addr, web, *addr)
 	if err := srv.ListenAndServe(ctx, *addr); err != nil {
 		return fail(err)
 	}
@@ -541,6 +551,12 @@ type mockFlags struct {
 	bootStatus      *string
 	lenient         *bool
 	baseReport      *bool
+	tlsCert         *string
+	tlsKey          *string
+	clientCA        *string
+	password        *string
+	fwSize          *int
+	fwErrorRate     *string
 	protocols       *string
 }
 
@@ -556,6 +572,12 @@ func registerMockFlags(fs *flag.FlagSet) *mockFlags {
 		maxConn:         fs.Int("max-connections", 0, "refuse connections beyond this number"),
 		bootStatus:      fs.String("boot-status", "Accepted", "BootNotification status: Accepted, Pending or Rejected"),
 		lenient:         fs.Bool("lenient", false, "BUG: accept payloads with missing required fields"),
+		tlsCert:         fs.String("tls-cert", "", "serve wss with this certificate (PEM; see evtest certs)"),
+		tlsKey:          fs.String("tls-key", "", "key of --tls-cert"),
+		clientCA:        fs.String("client-ca", "", "require charger client certificates signed by this CA, CN = charger id (security profile 3)"),
+		password:        fs.String("password", "", "require HTTP Basic auth with this password, {id} = charger id (security profiles 1 and 2)"),
+		fwSize:          fs.Int("firmware-size", 128<<10, "size in bytes of firmware files served at /firmware/{name}"),
+		fwErrorRate:     fs.String("firmware-error-rate", "", "BUG: answer this share of firmware downloads with HTTP 500, e.g. 20%"),
 		baseReport:      fs.Bool("base-report-on-boot", false, "ask OCPP 2.0.1 chargers for their device model (GetBaseReport) after BootNotification, as many CSMS do"),
 		protocols:       fs.String("protocols", "ocpp2.0.1,ocpp1.6", "supported OCPP versions in order of preference"),
 	}
@@ -564,7 +586,33 @@ func registerMockFlags(fs *flag.FlagSet) *mockFlags {
 func (m *mockFlags) options() (mockcpms.Options, error) {
 	o := mockcpms.Options{HeartbeatInterval: *m.heartbeat, PingInterval: *m.ping, Latency: *m.latency,
 		RejectDuplicate: *m.rejectDuplicate, MaxConnections: *m.maxConn, BootStatus: *m.bootStatus, Lenient: *m.lenient,
-		BaseReportOnBoot: *m.baseReport}
+		BaseReportOnBoot: *m.baseReport, Password: *m.password, FirmwareSize: *m.fwSize}
+	if *m.fwErrorRate != "" {
+		r, err := units.ParsePercent(*m.fwErrorRate)
+		if err != nil {
+			return o, fmt.Errorf("--firmware-error-rate: %w", err)
+		}
+		o.FirmwareErrorRate = r.Fraction()
+	}
+	if (*m.tlsCert == "") != (*m.tlsKey == "") {
+		return o, errors.New("--tls-cert and --tls-key go together")
+	}
+	if *m.tlsCert != "" {
+		cert, err := tls.LoadX509KeyPair(*m.tlsCert, *m.tlsKey)
+		if err != nil {
+			return o, err
+		}
+		o.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		if *m.clientCA != "" {
+			pool, err := pki.LoadPool(*m.clientCA)
+			if err != nil {
+				return o, fmt.Errorf("--client-ca: %w", err)
+			}
+			o.TLS.ClientCAs, o.TLS.ClientAuth = pool, tls.RequireAndVerifyClientCert
+		}
+	} else if *m.clientCA != "" {
+		return o, errors.New("--client-ca needs --tls-cert and --tls-key")
+	}
 	for _, p := range strings.Split(*m.protocols, ",") {
 		if p = strings.TrimSpace(p); p == "" {
 			continue

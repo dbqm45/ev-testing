@@ -68,6 +68,7 @@ type Options struct {
 	Link     *netfault.Link
 	Hub      *metrics.Hub
 	Tracer   Tracer
+	Security Security
 }
 
 // Charger is a virtual charge point.
@@ -86,6 +87,7 @@ type Charger struct {
 
 	ctx      atomic.Pointer[context.Context] // lifetime of Run
 	rebootCh chan time.Duration
+	wake     chan struct{} // ends a bricked state
 
 	mu             sync.Mutex
 	conn           *websocket.Conn
@@ -101,6 +103,11 @@ type Charger struct {
 	config         map[string]string
 	nextLocalTx    int
 	bootReason     string // reason reported by the next BootNotification
+	password       string // Basic auth password (security profiles 1, 2)
+	secEvents      []securityEvent
+	firmware       string // installed firmware version
+	fw             *firmwareJob
+	fwFault        string
 
 	writeMu sync.Mutex
 	callMu  sync.Mutex
@@ -131,8 +138,9 @@ func New(opts Options) *Charger {
 	p := opts.Profile.WithDefaults()
 	c := &Charger{
 		opts: opts, p: p, link: opts.Link, hub: opts.Hub, events: newEventLog(),
-		rebootCh: make(chan time.Duration, 1), pending: map[string]chan *ocpp.Message{},
+		rebootCh: make(chan time.Duration, 1), wake: make(chan struct{}, 1), pending: map[string]chan *ocpp.Message{},
 		heartbeat: 60 * time.Second, meterInterval: p.MeterInterval, offer: offer, bootReason: "PowerUp",
+		password: opts.Security.Password, firmware: p.Firmware,
 	}
 	c.proto.Store(&adapterBox{adapterFor(offer[0])})
 	for i := 1; i <= p.Connectors; i++ {
@@ -196,6 +204,14 @@ func (c *Charger) Run(ctx context.Context) {
 			c.setState(StateOffline)
 			return
 		}
+		for c.bricked() {
+			c.setState(StateOffline)
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.wake:
+			}
+		}
 		wasOnline := c.session(ctx)
 		if ctx.Err() != nil {
 			c.setState(StateOffline)
@@ -232,9 +248,10 @@ func (c *Charger) session(ctx context.Context) (wasOnline bool) {
 		NetDialContext:   c.link.Dial,
 		Subprotocols:     c.offer,
 		HandshakeTimeout: 15 * time.Second,
+		TLSClientConfig:  c.opts.Security.TLS,
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	ws, resp, err := dialer.DialContext(dctx, c.opts.URL, c.opts.Header)
+	ws, resp, err := dialer.DialContext(dctx, c.opts.URL, c.handshakeHeader())
 	cancel()
 	if err != nil {
 		detail := err.Error()
@@ -243,6 +260,7 @@ func (c *Charger) session(ctx context.Context) (wasOnline bool) {
 		}
 		c.hub.Inc(metrics.ConnectFailures, 1)
 		c.event("connect_failed", detail)
+		c.classifyDialError(err, resp)
 		c.setState(StateOffline)
 		return false
 	}
@@ -656,6 +674,8 @@ func (c *Charger) onOnline(ctx context.Context) {
 	for _, conn := range c.connectors {
 		c.sendStatus(ctx, conn.ID, true)
 	}
+	c.sendSecurityEvents(ctx)
+	c.reportFirmwareAfterBoot(ctx)
 	c.flushQueue(ctx)
 	go c.heartbeatLoop(ctx)
 }
@@ -703,6 +723,7 @@ func (c *Charger) reboot(kind, bootReason string) {
 	c.mu.Lock()
 	c.bootReason = bootReason
 	c.mu.Unlock()
+	c.queueSecurityEvent("ResetOrReboot", bootReason)
 	reason := "HardReset"
 	if strings.EqualFold(kind, "soft") {
 		reason = "SoftReset"

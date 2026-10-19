@@ -42,10 +42,12 @@ silent_network_loss · reconnect time (max)
 | Obszar | Co działa |
 |---|---|
 | **Virtual Charger Fleet** | 1–10 000+ ładowarek jako gorutyny; profile producentów (model, firmware, liczba złączy, moc), OCPP 1.6J i 2.0.1 przez adapter protokołu (wersja per test, per model albo `auto` – negocjuje CPMS; [docs/protocols.md](docs/protocols.md)), maszyna stanów (`Available → Preparing → Charging → SuspendedEV → Finishing → Available`, `Faulted`, `Unavailable`), reconnect z backoffem i jitterem, kolejka offline transakcji (Start/Stop/MeterValues dostarczane po powrocie sieci), ping/pong WebSocket |
-| **Komendy CPMS → ładowarka** | RemoteStart/StopTransaction, Reset (Soft/Hard), UnlockConnector, Change/GetConfiguration, TriggerMessage, Set/ClearChargingProfile, GetCompositeSchedule, ChangeAvailability; nieznane akcje → `NotImplemented` |
+| **Komendy CPMS → ładowarka** | RemoteStart/StopTransaction, Reset (Soft/Hard), UnlockConnector, Change/GetConfiguration, TriggerMessage, Set/ClearChargingProfile, GetCompositeSchedule, ChangeAvailability, UpdateFirmware; w 2.0.1 także Get/SetVariables i GetBaseReport/GetReport → NotifyReport; nieznane akcje → `NotImplemented` |
+| **Security Profiles 1–3** | Basic auth z hasłem per ładowarka, TLS z własnym CA, certyfikaty klienta wystawiane przez evtest, rotacja hasła przez CPMS, SecurityEventNotification, `evtest certs` ([docs/security.md](docs/security.md)) |
+| **Aktualizacja firmware** | UpdateFirmware w 1.6 i 2.0.1: prawdziwe pobieranie przez łącze ładowarki, ponowienia, instalacja po zakończeniu sesji, restart z nową wersją; awarie: nieudane pobranie, zły podpis, nieudana instalacja, „zbrickowana” ładowarka ([docs/firmware.md](docs/firmware.md)) |
 | **Network Fault Injection** | per ładowarka: disconnect (z zamknięciem lub *cichy* half-open TCP), latency + jitter, packet loss (jako retransmisje TCP), bandwidth, blackhole, DNS failure, TLS failure, TCP reset, flapping. Dodatkowo `evtest proxy` dla **prawdziwych** ładowarek |
 | **Hardware faults** | overtemperature, ground_fault, overcurrent, over/undervoltage, connector_lock, emergency_stop, meter_failure, relay_failure, cp_error, ev_communication, reader_failure, internal_error → właściwe kody błędów OCPP |
-| **Scenario Engine** | 29 gotowych scenariuszy z parametrami (Core, Remote Control, Smart Charging, Error Handling, Connectivity, Chaos, Hardware Faults, Performance), zestawy (`smoke`, `mvp`, `conformance-ocpp16`, `connectivity`, `chaos`, `hardware`, `load`) oraz własne osie czasu w YAML |
+| **Scenario Engine** | 38 gotowych scenariuszy z parametrami (Core, Remote Control, Smart Charging, Device Model, Security, Firmware, Error Handling, Connectivity, Chaos, Hardware Faults, Performance), zestawy (`smoke`, `mvp`, `conformance-ocpp16`, `conformance-ocpp201`, `security`, `firmware`, `connectivity`, `chaos`, `hardware`, `load`) oraz własne osie czasu w YAML |
 | **Test definition jako kod** | YAML w repo CPMS, `${ENV:-default}`, progi globalne i per scenariusz, per akcja OCPP |
 | **Conformance** | scoring per kategoria (`Core 100%`, `Error Handling 71%` …) |
 | **Differential testing** | `evtest compare v1.json v2.json` → regresje latency / error rate / reconnect / statusów, exit 1 |
@@ -53,7 +55,7 @@ silent_network_loss · reconnect time (max)
 | **Firmware × CPMS matrix** | `evtest matrix` → wersja CPMS × model/firmware → wynik |
 | **Raporty** | konsola (dashboard), `report.html`, `junit.xml` (GitHub/GitLab/Jenkins), `result.json`; osie czasu ładowarek przy każdej awarii |
 | **Observability** | `--metrics-addr` (Prometheus), `--trace` (każda ramka OCPP w JSONL), ID wiadomości OCPP = correlation ID `run.charger.seq` |
-| **Mock CPMS** | wbudowany Central System 1.6J/2.0.1 (negocjacja subprotokołu) z REST API i celowo włączanymi błędami (wolne akcje, błędy, gubienie odpowiedzi, odrzucanie duplikatów połączeń, limit połączeń) |
+| **Mock CPMS** | wbudowany Central System 1.6J/2.0.1 (negocjacja subprotokołu) z REST API, TLS, Basic auth i certyfikatami klienta, serwerem plików firmware oraz celowo włączanymi błędami (wolne akcje, błędy, gubienie odpowiedzi, odrzucanie duplikatów połączeń, limit połączeń, psute pobrania firmware) |
 
 ## Szybki start
 
@@ -65,6 +67,7 @@ npm run demo          # demo end-to-end: mock CPMS + 50 wirtualnych ładowarek �
 npm run demo:buggy    # to samo przeciw wadliwemu CPMS → FAIL z osiami czasu
 npm run demo:201      # demo na OCPP 2.0.1
 npm run demo:mixed    # flota mieszana: ładowarki AC na 1.6, DC na 2.0.1
+npm run demo:secure   # flota mieszana przez TLS + hasła (Security Profile 2)
 npm run smoke         # mock CPMS + examples/smoke.yaml
 npm run mock          # sam mock CPMS na :9000 (dla własnych testów)
 npm run scenarios     # biblioteka scenariuszy

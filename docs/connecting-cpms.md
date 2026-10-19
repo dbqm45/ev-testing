@@ -103,7 +103,7 @@ utrzymuje). Kolumna „Bez tego” mówi, co się stanie, jeśli odpowiedzi nie 
 | 1 | Jaki jest adres endpointu OCPP dla ładowarek (np. `wss://cpms-staging.firma.pl/ocpp/{id}`) i czy jest środowisko testowe/staging? | `target.url` | nie da się testować |
 | 2 | Którą wersję OCPP obsługuje? `evtest` obsługuje **OCPP 1.6J i 2.0.1**; nie wiesz – ustaw `auto` i sprawdź w raporcie, co wybrał CPMS ([protocols.md](protocols.md)). | `target.protocol` (albo `protocol` per model) | CPMS obsługuje inną wersję (np. 2.1) – zdarzenie `subprotocol_mismatch` |
 | 3 | Czy CPMS przyjmuje nieznane ładowarki, czy trzeba je wcześniej zarejestrować? Jaki format ID akceptuje? | `fleet.id_prefix`, `target.provision` | ładowarki zostaną odrzucone (`boot_rejected` / błąd połączenia) |
-| 4 | Jak uwierzytelnia ładowarki? (brak, Basic Auth – security profile 1, TLS – profile 2, certyfikaty klienta – profile 3) | `target.headers`, `wss://` | połączenia odrzucone (HTTP 401/403) |
+| 4 | Jak uwierzytelnia ładowarki? (brak, Basic Auth – security profile 1, TLS – profile 2, certyfikaty klienta – profile 3) | `target.security` ([security.md](security.md)) | połączenia odrzucone (HTTP 401/403, zdarzenia `auth_rejected` / `tls_failed`) |
 | 5 | Jak autoryzuje tagi RFID? Czy są tagi testowe albo API do ich zakładania? | `fleet.id_tags`, `target.provision` | sesje odrzucane (`authorize_rejected`) |
 | 6 | Czy ma API do komend zdalnych (start/stop, reset, unlock, profile ładowania)? Jak się do niego uwierzytelnić? | `target.commands` | scenariusze Remote Control / Smart Charging dostaną SKIP |
 | 7 | Czy API zwraca błąd HTTP, gdy ładowarka odmówi, czy 200 z odmową w treści? | `fail_if` | odmowy mogą przejść niezauważone |
@@ -144,14 +144,16 @@ Jeśli `fleet_bootstrap` przechodzi, ładowarki łączą się i są akceptowane 
 
 ```yaml
 target:
-  url: wss://cpms-staging.firma.pl/ocpp/{id}     # wss:// = TLS (security profile 2)
-  headers:
-    Authorization: "Basic ${CPMS_CP_AUTH}"       # base64("id:hasło") – security profile 1
+  url: wss://cpms-staging.firma.pl/ocpp/{id}
+  security:
+    profile: 2                                   # 1 = Basic auth po ws://, 2 = TLS + Basic auth, 3 = TLS + certyfikat klienta
+    password: "{{.ChargerID}}-${CPMS_CP_SECRET}" # hasło per ładowarka (szablon)
+    ca_file: certs/staging-ca.pem                # gdy CPMS ma certyfikat z prywatnego CA
+    # profil 3: client_ca: { cert: certs/ca.pem, key: certs/ca-key.pem } – evtest wystawi certyfikat każdej ładowarce
 ```
 
-Ograniczenie: nagłówki są **wspólne dla całej floty**, więc wszystkie wirtualne ładowarki muszą
-mieć to samo hasło. Hasła per ładowarka i certyfikaty klienta (profile 3) nie są jeszcze
-obsługiwane.
+Szczegóły, certyfikaty testowe (`evtest certs`) i scenariusze bezpieczeństwa: [security.md](security.md).
+Prostszy wariant z jednym hasłem dla całej floty nadal działa: `target.headers.Authorization`.
 
 ### 3. Rejestracja stacji i tagów (jeśli CPMS tego wymaga)
 

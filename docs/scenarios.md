@@ -11,7 +11,8 @@ Definicja testu to plik YAML. Nieznane pola są błędem (literówka nie wyłąc
 | `target.url` | endpoint OCPP; ID ładowarki jest doklejane (`…/ocpp/EVT-00001`) lub wstawiane w miejsce `{id}` |
 | `target.protocol` | `ocpp1.6` (domyślnie), `ocpp2.0.1` albo `auto` (ładowarka oferuje obie wersje, wybiera CPMS); szczegóły w [protocols.md](protocols.md) |
 | `target.version` | wersja CPMS widoczna w raportach i w `compare` |
-| `target.headers` | nagłówki handshake WebSocket (np. Basic Auth) |
+| `target.headers` | nagłówki handshake WebSocket |
+| `target.security` | Security Profile 1–3: hasło per ładowarka, `ca_file`, certyfikaty klienta ([security.md](security.md)) |
 | `target.commands` | szablony HTTP do API CPMS używane przez `cpms_command` |
 | `fleet` | rozmiar i skład floty (niżej) |
 | `settings` | `startup_timeout` (60s), `startup_online` (100%), `settle` (3s), `isolation` (true), `recovery_timeout` (90s), `seed` |
@@ -43,7 +44,7 @@ fleet:
       protocol: ocpp2.0.1      # opcjonalnie: wersja OCPP tego modelu (flota mieszana)
 ```
 
-Pola profilu: `name vendor model firmware protocol connectors max_power_w phases voltage ev_battery_wh
+Pola profilu: `name vendor model firmware protocol firmware_download_time firmware_install_time connectors max_power_w phases voltage ev_battery_wh
 meter_interval ping_interval call_timeout reconnect_min reconnect_max boot_delay
 authorize_remote_tx local_authorize_offline offline_queue_size`.
 
@@ -101,6 +102,7 @@ Wynik każdego kroku jest sprawdzeniem w scenariuszu `fleet_bootstrap`. Kompletn
   isolation: true              # po scenariuszu: czyszczenie awarii, zatrzymanie sesji, test powrotu floty
   thresholds: { max_reconnect_time: 20s }
   requires: [remote_start]     # potrzebne target.commands; bez nich SKIP
+  security_profiles: [1, 2]    # tylko dla tych profili target.security; inaczej SKIP
   protocols: [ocpp2.0.1]       # tylko dla tych wersji OCPP; bez takich ładowarek SKIP
   actions: [...]
 ```
@@ -145,6 +147,8 @@ Brak selektora = cała flota. Wybór jest losowy, ale powtarzalny dla tego sameg
 | `reboot` | `mode: hard\|soft` | restart (soft najpierw kończy transakcje) |
 | `send` | `message: Heartbeat\|StatusNotification\|BootNotification\|DataTransfer` | wysłanie wiadomości teraz |
 | `probe` | `kind: unknown_action\|invalid_payload\|missing_fields\|invalid_json` | test obsługi błędów CPMS |
+| `set_password` | `password`, `duration` | ładowarka łączy się z innym hasłem Basic auth (po `duration` wraca stare) |
+| `firmware_fault` / `clear_firmware_fault` | `fault: download_failed\|invalid_signature\|install_failed\|bricked`, `duration` | następne aktualizacje firmware się nie udają ([firmware.md](firmware.md)) |
 | `select` | | tylko zapamiętuje wybór (`save_as`) |
 
 ### CPMS i środowisko
@@ -183,7 +187,10 @@ Wzorce zdarzeń obsługują `*`. Najważniejsze zdarzenia: `connected`, `connect
 `command:remote_start|remote_stop|reset|unlock|charging_profile|clear_charging_profile|availability|trigger|configuration|get_report`
 (komenda CPMS niezależnie od wersji OCPP), `call_error:<Action>:<Code>`,
 `timeout:<Action>`, `fault:<kind>`, `fault_cleared`, `charging_profile_applied`, `reboot`,
-`report_sent`, `report_failed` (raport modelu urządzenia 2.0.1),
+`report_sent`, `report_failed` (raport modelu urządzenia 2.0.1), `auth_rejected`, `tls_failed`,
+`password_changed`, `password_set`, `security_event:<typ>`, `command:update_firmware`,
+`firmware:<Status>`, `firmware_downloaded`, `firmware_install_waiting`, `firmware_updated`,
+`firmware_failed`, `firmware_bricked`,
 `probe:<kind>:<wynik>`, `cpms_command:<name>:ok|failed`, `action:<akcja>`.
 
 ## Progi
@@ -214,3 +221,5 @@ nie są liczone jako błędy CPMS.
 - `conformance-ocpp16`, `conformance-ocpp201` – Core, Remote Control, Smart Charging, Error Handling
   (te same scenariusze; wersję wybiera `target.protocol`)
 - `connectivity`, `chaos`, `hardware`, `load`
+- `security` – Basic auth i rotacja haseł ([security.md](security.md))
+- `firmware` – aktualizacje firmware z awariami ([firmware.md](firmware.md))

@@ -361,6 +361,34 @@ type SetVariablesResponse struct {
 	SetVariableResult []SetVariableResult `json:"setVariableResult"`
 }
 
+// --- Firmware ---
+
+type Firmware struct {
+	Location           string     `json:"location"`
+	RetrieveDateTime   time.Time  `json:"retrieveDateTime"`
+	InstallDateTime    *time.Time `json:"installDateTime,omitempty"`
+	SigningCertificate string     `json:"signingCertificate,omitempty"`
+	Signature          string     `json:"signature,omitempty"`
+}
+
+type UpdateFirmwareRequest struct {
+	Retries       *int     `json:"retries,omitempty"`
+	RetryInterval *int     `json:"retryInterval,omitempty"`
+	RequestId     int      `json:"requestId"`
+	Firmware      Firmware `json:"firmware"`
+}
+
+type FirmwareStatusNotificationRequest struct {
+	Status    string `json:"status"`
+	RequestId *int   `json:"requestId,omitempty"`
+}
+
+type SecurityEventNotificationRequest struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	TechInfo  string    `json:"techInfo,omitempty"`
+}
+
 // --- Device model reports ---
 
 // ReportBaseEnumType values (GetBaseReportRequest).

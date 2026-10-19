@@ -27,7 +27,7 @@ func (proto201) formatError() string { return ocpp.ErrFormatViolation }
 func (proto201) boot(ctx context.Context, c *Charger, reason string) (string, int, error) {
 	p := c.p
 	req := &v201.BootNotificationRequest{Reason: reason, ChargingStation: v201.ChargingStation{
-		VendorName: p.Vendor, Model: p.Model, FirmwareVersion: p.Firmware, SerialNumber: "SN-" + c.opts.ID}}
+		VendorName: p.Vendor, Model: p.Model, FirmwareVersion: c.Firmware(), SerialNumber: "SN-" + c.opts.ID}}
 	var resp v201.BootNotificationResponse
 	err := c.doCall(ctx, "BootNotification", req, &resp)
 	return resp.Status, resp.Interval, err
@@ -216,6 +216,14 @@ func (proto201) dataTransfer(ctx context.Context, c *Charger) (string, error) {
 	return resp.Status, err
 }
 
+func (proto201) firmwareStatus(ctx context.Context, c *Charger, status string, requestID int) error {
+	req := &v201.FirmwareStatusNotificationRequest{Status: status}
+	if status != FwIdle {
+		req.RequestId = &requestID
+	}
+	return c.doCall(ctx, "FirmwareStatusNotification", req, nil)
+}
+
 func (proto201) invalidPayload() (string, any) {
 	return "TransactionEvent", map[string]any{"eventType": "Started", "timestamp": "not-a-date",
 		"triggerReason": "Authorized", "seqNo": "one", "transactionInfo": map[string]any{"transactionId": "evtest-probe"}}
@@ -358,8 +366,12 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 		for _, d := range req.GetVariableData {
 			res := v201.GetVariableResult{Component: d.Component, Variable: d.Variable, AttributeType: d.AttributeType}
 			v, st := lookupVariable(model, d.Component, d.Variable)
-			if st == "Accepted" && d.AttributeType != "" && d.AttributeType != "Actual" {
+			switch {
+			case st != "Accepted":
+			case d.AttributeType != "" && d.AttributeType != "Actual":
 				st = "NotSupportedAttributeType"
+			case v.writeOnly:
+				st = "Rejected"
 			}
 			if st == "Accepted" {
 				value := v.value
@@ -386,6 +398,9 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 				st = "NotSupportedAttributeType"
 			case !v.writable:
 				st = "Rejected"
+			case v.key == "BasicAuthPassword":
+				c.event("command:configuration", "SecurityCtrlr.BasicAuthPassword=(hidden)")
+				st = c.setPasswordByCPMS(d.AttributeValue)
 			default:
 				c.event("command:configuration", fmt.Sprintf("%s.%s=%s", d.Component.Name, d.Variable.Name, d.AttributeValue))
 				if st = c.changeConfiguration(v.key, d.AttributeValue); st == "NotSupported" {
@@ -424,6 +439,28 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 		}
 		status("Accepted")
 		go c.sendReport(req.RequestId, vars)
+
+	case "UpdateFirmware":
+		var req v201.UpdateFirmwareRequest
+		if !r.decode(&req) {
+			return
+		}
+		c.event("command:update_firmware", req.Firmware.Location)
+		fr := FirmwareRequest{Location: req.Firmware.Location, RetrieveAt: req.Firmware.RetrieveDateTime, RequestID: req.RequestId}
+		if req.Firmware.InstallDateTime != nil {
+			fr.InstallAt = *req.Firmware.InstallDateTime
+		}
+		if req.Retries != nil {
+			fr.Retries = *req.Retries
+		}
+		if req.RetryInterval != nil {
+			fr.RetryInterval = time.Duration(*req.RetryInterval) * time.Second
+		}
+		if c.updateFirmware(fr) {
+			status("AcceptedCanceled")
+		} else {
+			status("Accepted")
+		}
 
 	case "ClearCache":
 		status("Accepted")
