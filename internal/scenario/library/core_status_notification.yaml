@@ -2,7 +2,7 @@ name: status_notification
 id: CORE-003
 category: Core
 description: Chargers re-send StatusNotification for all connectors and the CPMS accepts every one.
-tags: [conformance-ocpp16]
+tags: [conformance-ocpp16, conformance-ocpp201]
 actions:
   - at: 0s
     action: send

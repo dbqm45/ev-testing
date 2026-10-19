@@ -2,7 +2,7 @@ name: ev_suspend_resume
 id: CORE-012
 category: Core
 description: The vehicle pauses charging (SuspendedEV) and resumes, reported via StatusNotification.
-tags: [conformance-ocpp16]
+tags: [conformance-ocpp16, conformance-ocpp201]
 params:
   percentage: "20%"
 actions:

@@ -2,7 +2,7 @@ name: unknown_action
 id: ERR-001
 category: Error Handling
 description: A CALL with an unknown action is answered with CALLERROR NotImplemented.
-tags: [smoke, conformance-ocpp16]
+tags: [smoke, conformance-ocpp16, conformance-ocpp201]
 actions:
   - at: 0s
     action: probe

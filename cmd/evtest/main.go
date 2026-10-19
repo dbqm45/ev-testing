@@ -50,7 +50,7 @@ Usage:
   evtest capacity  -f test.yaml --sizes 100,1000,5000
                                             find the fleet size where the CPMS breaks
   evtest matrix    -f matrix.yaml           CPMS version × charger model compatibility
-  evtest mock-cpms [--addr :9000] [flags]   start the bundled OCPP 1.6 Central System
+  evtest mock-cpms [--addr :9000] [flags]   start the bundled OCPP 1.6/2.0.1 Central System
   evtest proxy     --listen :9100 --upstream cpms:9000 [--api :9101]
                                             fault injection proxy for real chargers
   evtest demo      [--buggy]                end-to-end demo against an in-process mock CPMS
@@ -117,6 +117,7 @@ type runFlags struct {
 	reportDir   string
 	target      string
 	version     string
+	protocol    string
 	chargers    int
 	only        string
 	metricsAddr string
@@ -130,6 +131,7 @@ func (rf *runFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&rf.reportDir, "report-dir", "evtest-report", "directory for result.json, report.html and junit.xml (empty = none)")
 	fs.StringVar(&rf.target, "target", "", "override target.url")
 	fs.StringVar(&rf.version, "target-version", "", "override target.version (shown in reports, used by compare)")
+	fs.StringVar(&rf.protocol, "protocol", "", "override target.protocol: ocpp1.6, ocpp2.0.1 or auto")
 	fs.IntVar(&rf.chargers, "chargers", 0, "override fleet.chargers")
 	fs.StringVar(&rf.only, "only", "", "comma separated scenario names or ids to run")
 	fs.StringVar(&rf.metricsAddr, "metrics-addr", "", "expose live Prometheus metrics, e.g. :9464")
@@ -145,6 +147,9 @@ func (rf *runFlags) load() (*scenario.Definition, error) {
 	def, err := scenario.Load(rf.file)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", rf.file, err)
+	}
+	if _, err := charger.Offer(rf.protocol); err != nil {
+		return nil, fmt.Errorf("--protocol: %w", err)
 	}
 	rf.apply(def)
 	// Set by run.sh when evtest runs in Docker: localhost is the container
@@ -163,6 +168,9 @@ func (rf *runFlags) apply(def *scenario.Definition) {
 	}
 	if rf.version != "" {
 		def.Target.Version = rf.version
+	}
+	if rf.protocol != "" {
+		def.Target.Protocol = rf.protocol
 	}
 	if rf.chargers > 0 {
 		def.Fleet.Chargers = rf.chargers
@@ -477,7 +485,7 @@ func cmdMatrix(ctx context.Context, args []string) int {
 			if m.Overrides.Name != "" {
 				name = m.Overrides.Name
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s %s\t%d/%d\n", def.Target.Version, name, fw, def.Target.Protocol,
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s %s\t%d/%d\n", def.Target.Version, name, fw, res.Protocol,
 				statusIcon(res.Status), res.Status, passed, total)
 			if rf.reportDir != "" {
 				writeReports(filepath.Join(rf.reportDir, safeName(def.Target.Version+"_"+name+"_"+fw)), res)
@@ -516,7 +524,7 @@ func cmdMock(ctx context.Context, args []string) int {
 	}
 	opts.Logger = newLogger(*verbose)
 	srv := mockcpms.New(opts)
-	fmt.Printf("mock CPMS (OCPP 1.6J) listening on %s\n  OCPP:    ws://localhost%s/ocpp/{chargePointId}\n  API:     http://localhost%s/api/chargers\n  metrics: http://localhost%s/metrics\n", *addr, *addr, *addr, *addr)
+	fmt.Printf("mock CPMS (%s) listening on %s\n  OCPP:    ws://localhost%s/ocpp/{chargePointId}\n  API:     http://localhost%s/api/chargers\n  metrics: http://localhost%s/metrics\n", strings.Join(opts.Protocols, ", "), *addr, *addr, *addr, *addr)
 	if err := srv.ListenAndServe(ctx, *addr); err != nil {
 		return fail(err)
 	}
@@ -534,6 +542,7 @@ type mockFlags struct {
 	maxConn         *int
 	bootStatus      *string
 	lenient         *bool
+	protocols       *string
 }
 
 func registerMockFlags(fs *flag.FlagSet) *mockFlags {
@@ -548,12 +557,22 @@ func registerMockFlags(fs *flag.FlagSet) *mockFlags {
 		maxConn:         fs.Int("max-connections", 0, "refuse connections beyond this number"),
 		bootStatus:      fs.String("boot-status", "Accepted", "BootNotification status: Accepted, Pending or Rejected"),
 		lenient:         fs.Bool("lenient", false, "BUG: accept payloads with missing required fields"),
+		protocols:       fs.String("protocols", "ocpp2.0.1,ocpp1.6", "supported OCPP versions in order of preference"),
 	}
 }
 
 func (m *mockFlags) options() (mockcpms.Options, error) {
 	o := mockcpms.Options{HeartbeatInterval: *m.heartbeat, PingInterval: *m.ping, Latency: *m.latency,
 		RejectDuplicate: *m.rejectDuplicate, MaxConnections: *m.maxConn, BootStatus: *m.bootStatus, Lenient: *m.lenient}
+	for _, p := range strings.Split(*m.protocols, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		if p != charger.ProtocolOCPP16 && p != charger.ProtocolOCPP201 {
+			return o, fmt.Errorf("unsupported protocol %q in --protocols (supported: %s, %s)", p, charger.ProtocolOCPP16, charger.ProtocolOCPP201)
+		}
+		o.Protocols = append(o.Protocols, p)
+	}
 	var err error
 	if o.Slow, err = parseDurations(*m.slow); err != nil {
 		return o, err

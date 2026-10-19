@@ -53,7 +53,7 @@ func TestLibraryParams(t *testing.T) {
 }
 
 func TestSuites(t *testing.T) {
-	for _, s := range []string{"smoke", "mvp", "conformance-ocpp16", "connectivity", "chaos", "hardware", "load"} {
+	for _, s := range []string{"smoke", "mvp", "conformance-ocpp16", "conformance-ocpp201", "connectivity", "chaos", "hardware", "load"} {
 		if len(Library().Suite(s)) == 0 {
 			t.Errorf("suite %s is empty", s)
 		}

@@ -370,7 +370,7 @@ type commandVars struct {
 	ChargerTag    string // the charger's own RFID tag (fleet.id_tags)
 	IDTag         string
 	ConnectorID   int
-	TransactionID int
+	TransactionID string // empty while the charger has no confirmed transaction
 	Vars          map[string]string
 }
 
@@ -409,7 +409,7 @@ func (r *run) perChargerHTTP(ctx context.Context, a Action, targets []*charger.C
 			vars.IDTag = "REMOTE-" + c.ID()
 		}
 		for _, cs := range c.Connectors() {
-			if cs.TransactionID != 0 && (a.Connector == 0 || cs.ID == a.Connector) {
+			if cs.TransactionID != "" && (a.Connector == 0 || cs.ID == a.Connector) {
 				vars.TransactionID, vars.ConnectorID = cs.TransactionID, cs.ID
 				break
 			}

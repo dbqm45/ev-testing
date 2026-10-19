@@ -2,7 +2,7 @@ name: invalid_payload
 id: ERR-002
 category: Error Handling
 description: A CALL with wrongly typed fields is answered with a CALLERROR instead of being accepted.
-tags: [conformance-ocpp16]
+tags: [conformance-ocpp16, conformance-ocpp201]
 actions:
   - at: 0s
     action: probe

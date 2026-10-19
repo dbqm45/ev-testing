@@ -40,7 +40,9 @@ type Definition struct {
 
 // Target is the CPMS under test.
 type Target struct {
-	URL      string            `yaml:"url"`
+	URL string `yaml:"url"`
+	// Protocol is ocpp1.6 (default), ocpp2.0.1 or auto (offer both, the CPMS
+	// picks). fleet.models[].protocol overrides it for a mixed fleet.
 	Protocol string            `yaml:"protocol"`
 	Version  string            `yaml:"version"`
 	Headers  map[string]string `yaml:"headers"`
@@ -348,8 +350,16 @@ func (d *Definition) Validate() error {
 	if d.Target.URL == "" && d.Matrix == nil {
 		return fmt.Errorf("target.url is required")
 	}
-	if d.Target.Protocol != v16.Protocol {
-		return fmt.Errorf("target.protocol %q is not supported yet (supported: %s)", d.Target.Protocol, v16.Protocol)
+	if _, err := charger.Offer(d.Target.Protocol); err != nil {
+		return fmt.Errorf("target.protocol: %w", err)
+	}
+	for i, m := range append(append([]fleet.ModelSpec{}, d.Fleet.Models...), d.matrixModels()...) {
+		if _, err := charger.Offer(m.Overrides.Protocol); err != nil {
+			return fmt.Errorf("model %d (%s): %w", i, m.Profile, err)
+		}
+	}
+	if _, err := charger.Offer(d.Fleet.Defaults.Protocol); err != nil {
+		return fmt.Errorf("fleet.defaults.protocol: %w", err)
 	}
 	for i, p := range d.Target.Provision {
 		if p.URL == "" {
@@ -471,6 +481,9 @@ func (sc Scenario) validate() error {
 		if a.SaveAs != "" {
 			groups[a.SaveAs] = true
 		}
+		if a.Protocol != "" && a.Protocol != charger.ProtocolOCPP16 && a.Protocol != charger.ProtocolOCPP201 {
+			return fmt.Errorf("%s: protocol selector must be %s or %s", where, charger.ProtocolOCPP16, charger.ProtocolOCPP201)
+		}
 		switch a.Action {
 		case "fault":
 			if _, ok := faultCodes()[a.Fault]; !ok {
@@ -537,4 +550,11 @@ func faultCodes() map[string]bool {
 		m[k] = true
 	}
 	return m
+}
+
+func (d *Definition) matrixModels() []fleet.ModelSpec {
+	if d.Matrix == nil {
+		return nil
+	}
+	return d.Matrix.Models
 }

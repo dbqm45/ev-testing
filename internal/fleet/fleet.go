@@ -38,7 +38,7 @@ type Spec struct {
 // Target is the CPMS endpoint.
 type Target struct {
 	URL      string
-	Protocol string
+	Protocol string // default for models without their own protocol
 	Headers  map[string]string
 }
 
@@ -48,13 +48,14 @@ type Selector struct {
 	Count      int           `yaml:"count"`
 	Chargers   []string      `yaml:"chargers"`
 	Model      string        `yaml:"model"`
-	Where      string        `yaml:"where"` // online | offline | charging | idle | faulted
-	Group      string        `yaml:"group"` // chargers saved by an earlier action's save_as
+	Protocol   string        `yaml:"protocol"` // negotiated OCPP version, e.g. ocpp2.0.1
+	Where      string        `yaml:"where"`    // online | offline | charging | idle | faulted
+	Group      string        `yaml:"group"`    // chargers saved by an earlier action's save_as
 }
 
 // IsZero reports whether the selector selects the whole fleet.
 func (s Selector) IsZero() bool {
-	return s.Percentage == 0 && s.Count == 0 && len(s.Chargers) == 0 && s.Model == "" && s.Where == "" && s.Group == ""
+	return s.Percentage == 0 && s.Count == 0 && len(s.Chargers) == 0 && s.Model == "" && s.Protocol == "" && s.Where == "" && s.Group == ""
 }
 
 func (s Selector) String() string {
@@ -74,6 +75,9 @@ func (s Selector) String() string {
 	}
 	if s.Model != "" {
 		parts = append(parts, "model "+s.Model)
+	}
+	if s.Protocol != "" {
+		parts = append(parts, "speaking "+s.Protocol)
 	}
 	if s.Where != "" {
 		parts = append(parts, "where "+s.Where)
@@ -161,8 +165,12 @@ func New(spec Spec, target Target, hub *metrics.Hub, runID string, seed uint64, 
 		if strings.Contains(target.URL, "{id}") {
 			url = strings.ReplaceAll(target.URL, "{id}", id)
 		}
+		protocol := target.Protocol
+		if profile.Protocol != "" {
+			protocol = profile.Protocol
+		}
 		c := charger.New(charger.Options{
-			ID: id, URL: url, Protocol: target.Protocol, Header: header, Profile: profile,
+			ID: id, URL: url, Protocol: protocol, Header: header, Profile: profile,
 			IDTag: tag, RunID: runID, Hub: hub, Tracer: tracer,
 		})
 		f.Chargers = append(f.Chargers, c)
@@ -225,7 +233,7 @@ func Matches(c *charger.Charger, where string) bool {
 	case "charging":
 		return c.Charging()
 	case "idle":
-		return c.Online() && !c.Charging() && !c.Faulted()
+		return c.Online() && !c.Busy() && !c.Faulted()
 	case "faulted":
 		return c.Faulted()
 	}
@@ -260,6 +268,9 @@ func (f *Fleet) Select(s Selector, groups map[string][]*charger.Charger) ([]*cha
 			continue
 		}
 		if s.Model != "" && c.Profile().Name != s.Model && c.Profile().Model != s.Model {
+			continue
+		}
+		if s.Protocol != "" && c.Protocol() != s.Protocol {
 			continue
 		}
 		if !Matches(c, s.Where) {
@@ -321,12 +332,22 @@ func (f *Fleet) WaitOnline(ctx context.Context, ratio float64, timeout time.Dura
 	}
 }
 
-// Models counts chargers per profile name.
+// Models counts chargers per profile name and configured protocol.
 func (f *Fleet) Models() map[string]int {
 	out := map[string]int{}
 	for _, c := range f.Chargers {
 		p := c.Profile()
-		out[fmt.Sprintf("%s (%s %s fw %s)", p.Name, p.Vendor, p.Model, p.Firmware)]++
+		out[fmt.Sprintf("%s (%s %s fw %s, %s)", p.Name, p.Vendor, p.Model, p.Firmware, c.ProtocolSetting())]++
+	}
+	return out
+}
+
+// Protocols counts chargers per OCPP version negotiated on their current or
+// last connection.
+func (f *Fleet) Protocols() map[string]int {
+	out := map[string]int{}
+	for _, c := range f.Chargers {
+		out[c.Protocol()]++
 	}
 	return out
 }

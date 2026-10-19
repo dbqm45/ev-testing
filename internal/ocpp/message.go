@@ -30,6 +30,14 @@ const (
 	ErrGenericError                 = "GenericError"
 )
 
+// CALLERROR codes renamed or added by OCPP 2.0.1 (OCPP-J 2.0.1 section 4.3).
+const (
+	ErrFormatViolation               = "FormatViolation"
+	ErrOccurrenceConstraintViolation = "OccurrenceConstraintViolation"
+	ErrMessageTypeNotSupported       = "MessageTypeNotSupported"
+	ErrRpcFrameworkError             = "RpcFrameworkError"
+)
+
 // Message is a decoded OCPP-J frame.
 type Message struct {
 	Type             int

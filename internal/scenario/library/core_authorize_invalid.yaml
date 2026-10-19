@@ -2,7 +2,7 @@ name: authorize_invalid
 id: CORE-004
 category: Core
 description: An unknown RFID tag is rejected by Authorize and no transaction is started.
-tags: [smoke, conformance-ocpp16, mvp]
+tags: [smoke, conformance-ocpp16, conformance-ocpp201, mvp]
 params:
   percentage: "10%"
   id_tag: "INVALID-0000"

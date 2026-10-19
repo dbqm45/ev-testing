@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,6 +48,13 @@ func WriteConsole(w io.Writer, r *Result) {
 	fmt.Fprintf(w, "├%s┤\n", line)
 	msgs := r.Metrics.Counters["messages_sent"] + r.Metrics.Counters["messages_received"]
 	fmt.Fprintf(w, "│ %-22s %-47s │\n", "Virtual chargers", fmt.Sprint(r.Chargers))
+	if len(r.Protocols) > 0 {
+		var parts []string
+		for _, p := range slices.Sorted(maps.Keys(r.Protocols)) {
+			parts = append(parts, fmt.Sprintf("%s × %d", p, r.Protocols[p]))
+		}
+		fmt.Fprintf(w, "│ %-22s %-47s │\n", "OCPP protocol", strings.Join(parts, ", "))
+	}
 	fmt.Fprintf(w, "│ %-22s %-47s │\n", "Test duration", (time.Duration(r.DurationSec * float64(time.Second))).Round(time.Second).String())
 	fmt.Fprintf(w, "│ %-22s %-47s │\n", "OCPP messages", humanCount(msgs))
 	fmt.Fprintf(w, "│ %-22s %-47s │\n", "OCPP latency p50/p95", fmt.Sprintf("%.0f ms / %.0f ms", r.Metrics.Latency.P50Ms, r.Metrics.Latency.P95Ms))

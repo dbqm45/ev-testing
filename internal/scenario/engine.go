@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -143,6 +144,8 @@ func Run(ctx context.Context, def *Definition, opts Options) (*report.Result, er
 	}
 	e.fleet.Stop()
 	res.Metrics = e.hub.Global().Snapshot()
+	res.Protocols = e.fleet.Protocols()
+	res.Protocol = strings.Join(slices.Sorted(maps.Keys(res.Protocols)), ", ")
 	res.DurationSec = time.Since(res.StartedAt).Round(10 * time.Millisecond).Seconds()
 	res.Finalize()
 	return res, nil

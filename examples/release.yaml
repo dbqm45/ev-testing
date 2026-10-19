@@ -17,7 +17,8 @@ target:
     remote_stop:
       method: POST
       url: "http://localhost:9000/api/chargers/{{.ChargerID}}/remote-stop"
-      body: '{"transactionId":{{.TransactionID}}}'
+      # Quoted: OCPP 2.0.1 transaction ids are strings (the mock accepts both).
+      body: '{"transactionId":"{{.TransactionID}}"}'
     reset:
       method: POST
       url: "http://localhost:9000/api/chargers/{{.ChargerID}}/reset"
