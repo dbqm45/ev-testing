@@ -4,6 +4,12 @@ Najważniejsze zmiany w `evtest`, od najnowszych. Wersje według [SemVer](https:
 wpisy dodaje automatycznie workflow `Release` z tytułów PR w formacie Conventional Commits
 ([RELEASING.md](RELEASING.md)).
 
+## [0.1.2] - 2026-10-19
+
+### Nowe
+
+- **ci:** add a GitHub Action, Markdown summaries and release artifacts (#13)
+
 ## [0.1.1] - 2026-10-19
 
 ### Nowe
