@@ -4,6 +4,12 @@ Najważniejsze zmiany w `evtest`, od najnowszych. Wersje według [SemVer](https:
 wpisy dodaje automatycznie workflow `Release` z tytułów PR w formacie Conventional Commits
 ([RELEASING.md](RELEASING.md)).
 
+## [0.1.1] - 2026-10-19
+
+### Nowe
+
+- add device model reports, security profiles and firmware updates (#12)
+
 ## [0.1.0] - 2026-10-19
 
 Pierwsza wersjonowana wersja – obejmuje wszystko, co powstało przed wprowadzeniem wersjonowania.
