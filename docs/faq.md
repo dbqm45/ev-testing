@@ -8,6 +8,16 @@
 - [Czy da się już teraz rozłożyć flotę na kilka maszyn?](#czy-da-się-już-teraz-rozłożyć-flotę-na-kilka-maszyn)
 - [Na co uważać przy teście bardzo dużej floty?](#na-co-uważać-przy-teście-bardzo-dużej-floty)
 - [Jak dojść do testu na milion ładowarek krok po kroku?](#jak-dojść-do-testu-na-milion-ładowarek-krok-po-kroku)
+- [Jakie wersje OCPP obsługuje evtest?](#jakie-wersje-ocpp-obsługuje-evtest)
+- [Jak wybrać protokół dla testu?](#jak-wybrać-protokół-dla-testu)
+- [Jak przetestować jedną wersję OCPP?](#jak-przetestować-jedną-wersję-ocpp)
+- [Jak zdefiniować flotę mieszaną (1.6 + 2.0.1)?](#jak-zdefiniować-flotę-mieszaną-16--201)
+- [Jak działa `auto` i kiedy go używać?](#jak-działa-auto-i-kiedy-go-używać)
+- [Jak zmienić protokół bez edycji pliku YAML?](#jak-zmienić-protokół-bez-edycji-pliku-yaml)
+- [Skąd wiem, jakim protokołem faktycznie rozmawiała flota?](#skąd-wiem-jakim-protokołem-faktycznie-rozmawiała-flota)
+- [Czy scenariusze trzeba pisać osobno dla 1.6 i 2.0.1?](#czy-scenariusze-trzeba-pisać-osobno-dla-16-i-201)
+- [Co zmienić w komendach CPMS i progach przy 2.0.1?](#co-zmienić-w-komendach-cpms-i-progach-przy-201)
+- [Gdzie w tym wszystkim jest roaming (OCPI)?](#gdzie-w-tym-wszystkim-jest-roaming-ocpi)
 
 ## Co testuje evtest?
 
@@ -105,3 +115,139 @@ a scenariusze nie są zsynchronizowane co do sekundy między maszynami.
 
 Kroki 1–3 to praca po stronie `evtest` (jeszcze niezrobiona); do tego czasu da się pracować
 obejściem z kilkoma ręcznie uruchomionymi instancjami.
+
+## Jakie wersje OCPP obsługuje evtest?
+
+**OCPP 1.6J i OCPP 2.0.1.** Wirtualna ładowarka ma jeden model zachowania (sesje, awarie, kolejka
+offline, limity mocy), a adapter protokołu tłumaczy go na wiadomości wybranej wersji. Wersja jest
+ustalana przy każdym połączeniu w negocjacji subprotokołu WebSocket – tak jak u prawdziwych
+ładowarek. Szczegóły i tabela różnic: [protocols.md](protocols.md).
+
+## Jak wybrać protokół dla testu?
+
+Są trzy poziomy ustawień – od najbardziej ogólnego do najbardziej szczegółowego:
+
+| Gdzie | Działa na | Przykład |
+|---|---|---|
+| `target.protocol` | całą flotę (domyślnie `ocpp1.6`) | `protocol: ocpp2.0.1` |
+| `fleet.defaults.protocol` | wszystkie modele floty | `protocol: auto` |
+| `fleet.models[].protocol` | ładowarki danego modelu | `protocol: ocpp1.6` |
+
+Wygrywa ustawienie najbardziej szczegółowe: model > `fleet.defaults` > `target`.
+Możliwe wartości: `ocpp1.6`, `ocpp2.0.1`, `auto`.
+
+Jak wybrać wariant:
+
+| Chcesz… | Użyj |
+|---|---|
+| sprawdzić zgodność CPMS z konkretną wersją (np. przed włączeniem 2.0.1) | **jednej wersji** – `target.protocol` |
+| odwzorować prawdziwą flotę, w której stare ładowarki mówią 1.6, a nowe 2.0.1 | **floty mieszanej** – `protocol` per model |
+| sprawdzić negocjację albo przetestować CPMS, o którym nie wiesz, co obsługuje | **`auto`** |
+
+## Jak przetestować jedną wersję OCPP?
+
+Ustaw wersję w `target`:
+
+```yaml
+target:
+  url: wss://cpms.staging.example.com/ocpp
+  protocol: ocpp2.0.1
+suites: [conformance-ocpp201]
+```
+
+Bez `protocol` test działa na OCPP 1.6J – istniejące definicje nie wymagają zmian. Żeby porównać
+obie wersje, uruchom ten sam plik dwa razy z różnym `--protocol` (niżej).
+
+## Jak zdefiniować flotę mieszaną (1.6 + 2.0.1)?
+
+Dodaj `protocol` przy modelach – udział w flocie wyznacza `weight`:
+
+```yaml
+target:
+  url: wss://cpms.staging.example.com/ocpp
+  protocol: ocpp1.6              # dla modeli bez własnego protocol
+fleet:
+  chargers: 1000
+  models:
+    - { profile: generic-ac-22,  weight: 60, protocol: ocpp1.6 }    # starsze AC
+    - { profile: generic-dc-150, weight: 30, protocol: ocpp2.0.1 }  # nowe HPC
+    - { profile: generic-ac-11,  weight: 10, protocol: auto }       # wybiera CPMS
+```
+
+Taki test sprawdza, czy CPMS obsługuje obie wersje jednocześnie (wspólna baza, kolejki, API,
+wydajność). Akcję scenariusza można zawęzić do jednej wersji selektorem `protocol`, np. awaria
+tylko na ładowarkach 2.0.1:
+
+```yaml
+- at: 10s
+  action: fault
+  fault: overtemperature
+  protocol: ocpp2.0.1
+  percentage: 20%
+```
+
+Gotowe demo floty mieszanej: `npm run demo:mixed` (AC na 1.6, DC na 2.0.1).
+
+## Jak działa `auto` i kiedy go używać?
+
+Ładowarka z `auto` oferuje w handshake WebSocket obie wersje (`ocpp2.0.1, ocpp1.6`), a **CPMS
+wybiera jedną** – zgodnie ze swoją listą preferencji. To „system sam dobierze”: działa z CPMS, który
+obsługuje tylko 1.6, tylko 2.0.1 albo obie.
+
+Używaj, gdy:
+
+- nie wiesz, co obsługuje CPMS – pierwszy test z `auto` to pokaże (raport, niżej),
+- chcesz sprawdzić, że CPMS wybiera wersję, której oczekujesz (np. 2.0.1 dla nowych stacji),
+- odwzorowujesz ładowarki, które same negocjują wersję.
+
+Nie używaj `auto` do testu zgodności konkretnej wersji – wtedy ustaw ją wprost, żeby wynik nie
+zależał od konfiguracji CPMS. Gdy CPMS nie wybierze żadnej z oferowanych wersji, ładowarka
+zapisze zdarzenie `subprotocol_mismatch`.
+
+Mock CPMS domyślnie preferuje 2.0.1; `evtest mock-cpms --protocols ocpp1.6` udaje CPMS tylko 1.6,
+a `--protocols ocpp1.6,ocpp2.0.1` – CPMS preferujący 1.6.
+
+## Jak zmienić protokół bez edycji pliku YAML?
+
+- flagą: `evtest run -f test.yaml --protocol ocpp2.0.1` (nadpisuje `target.protocol`; modele z
+  własnym `protocol` go zachowują),
+- zmienną w YAML: `protocol: ${CPMS_PROTOCOL:-ocpp1.6}` i np. `CPMS_PROTOCOL=auto npm run smoke`
+  (`examples/smoke.yaml` już to ma; `run.sh` przekazuje `CPMS_*` także do Dockera),
+- demo: `npm run demo:201`, `npm run demo:mixed`, `./run.sh demo --protocol auto`.
+
+W CI wygodnie uruchomić ten sam test w macierzy jobów: `--protocol ocpp1.6` i `--protocol ocpp2.0.1`.
+
+## Skąd wiem, jakim protokołem faktycznie rozmawiała flota?
+
+- konsola: wiersz `OCPP protocol`, np. `ocpp1.6 × 21, ocpp2.0.1 × 9`,
+- `result.json`: `protocol` (wersje) i `protocols` (liczba ładowarek na wersję); `models` zawiera
+  skonfigurowany protokół modelu,
+- oś czasu ładowarki: zdarzenia `connected` i `boot_accepted` mają wersję w szczegółach,
+- mock CPMS: `GET /api/chargers` pokazuje protokół każdej ładowarki.
+
+## Czy scenariusze trzeba pisać osobno dla 1.6 i 2.0.1?
+
+Nie. Scenariusze sprawdzają zdarzenia ładowarki (`tx_started`, `status:Charging`, `reconnected`…),
+które są takie same w obu wersjach. Komendy z CPMS mają zdarzenia niezależne od wersji –
+`command:remote_start`, `command:remote_stop`, `command:reset`, `command:unlock` itd. – obok
+nazwy wiadomości na drucie (`received:RemoteStartTransaction` w 1.6,
+`received:RequestStartTransaction` w 2.0.1). We własnych scenariuszach używaj `command:*`.
+Zestawy `conformance-ocpp16` i `conformance-ocpp201` zawierają te same scenariusze.
+
+## Co zmienić w komendach CPMS i progach przy 2.0.1?
+
+- **ID transakcji to tekst (UUID)**, nie liczba – w JSON weź `{{.TransactionID}}` w cudzysłów:
+  `body: '{"transactionId":"{{.TransactionID}}"}'`.
+- **API CPMS może być inne dla 2.0.1** (np. `RequestStartTransaction` z `evseId`). Jeśli twój CPMS
+  ma osobne endpointy, przygotuj osobne pliki testu albo użyj `${…}` w URL-ach komend.
+- **Progi per akcja**: w 2.0.1 start, pomiary i koniec transakcji to `TransactionEvent`, więc próg
+  na `StartTransaction` nie obejmie ładowarek 2.0.1 – dodaj
+  `actions: { TransactionEvent: { max_latency_p95: 300ms } }`. Progi bez danych są pomijane, więc
+  można trzymać oba naraz.
+
+## Gdzie w tym wszystkim jest roaming (OCPI)?
+
+Roaming nie jest wartością `protocol` – OCPI łączy CPMS z partnerami (eMSP, huby), a nie
+ładowarkę z CPMS. Planowany jest jako osobna sekcja testu (np. `roaming:` z wirtualnym partnerem),
+która będzie korzystać z tej samej floty: „kierowca z kartą partnera ładuje na ładowarce 2.0.1,
+CPMS wysyła sesję i CDR do partnera”. Patrz [roadmap.md](roadmap.md).
