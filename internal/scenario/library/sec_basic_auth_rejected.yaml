@@ -1,0 +1,35 @@
+name: basic_auth_rejected
+id: SEC-001
+category: Security
+description: Chargers presenting a wrong Basic auth password are refused (HTTP 401) and stay offline; with the right password they are accepted again (security profiles 1 and 2).
+tags: [security, conformance-ocpp16, conformance-ocpp201]
+security_profiles: [1, 2]
+params:
+  percentage: "10%"
+  duration: "20s"
+actions:
+  - at: 0s
+    action: set_password
+    password: "evtest-wrong-password-0000"
+    where: online
+    percentage: "{{.percentage}}"
+    duration: "{{.duration}}"
+    save_as: wrong
+  - at: 0s
+    action: expect
+    name: wrong password refused
+    group: wrong
+    expect: { event: auth_rejected }
+    within: 15s
+  - at: 2s
+    action: expect
+    name: refused chargers stay offline
+    group: wrong
+    expect: { offline: 100% }
+    within: 15s
+  - at: '{{.duration}}'
+    action: expect
+    name: accepted again with the right password
+    group: wrong
+    expect: { online: 100% }
+    within: 30s

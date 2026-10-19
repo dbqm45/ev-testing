@@ -18,6 +18,8 @@
 - [Czy scenariusze trzeba pisać osobno dla 1.6 i 2.0.1?](#czy-scenariusze-trzeba-pisać-osobno-dla-16-i-201)
 - [Co zmienić w komendach CPMS i progach przy 2.0.1?](#co-zmienić-w-komendach-cpms-i-progach-przy-201)
 - [Gdzie w tym wszystkim jest roaming (OCPI)?](#gdzie-w-tym-wszystkim-jest-roaming-ocpi)
+- [Jak przetestować CPMS, który wymaga TLS, haseł albo certyfikatów?](#jak-przetestować-cpms-który-wymaga-tls-haseł-albo-certyfikatów)
+- [Jak przetestować aktualizacje firmware?](#jak-przetestować-aktualizacje-firmware)
 
 ## Co testuje evtest?
 
@@ -251,3 +253,40 @@ Roaming nie jest wartością `protocol` – OCPI łączy CPMS z partnerami (eMSP
 ładowarkę z CPMS. Planowany jest jako osobna sekcja testu (np. `roaming:` z wirtualnym partnerem),
 która będzie korzystać z tej samej floty: „kierowca z kartą partnera ładuje na ładowarce 2.0.1,
 CPMS wysyła sesję i CDR do partnera”. Patrz [roadmap.md](roadmap.md).
+
+## Jak przetestować CPMS, który wymaga TLS, haseł albo certyfikatów?
+
+Ustaw profil bezpieczeństwa w `target.security` – działa dla OCPP 1.6 i 2.0.1:
+
+```yaml
+target:
+  url: wss://cpms.staging.example.com/ocpp
+  security:
+    profile: 2                                   # 1 Basic auth, 2 TLS + Basic auth, 3 TLS + certyfikat klienta
+    password: "{{.ChargerID}}-${CPMS_CP_SECRET}" # hasło per ładowarka
+    ca_file: certs/staging-ca.pem                # gdy CPMS ma certyfikat z prywatnego CA
+```
+
+Dla profilu 3 `evtest` sam wystawi każdej ładowarce certyfikat (CN = ID ładowarki) z testowego CA,
+któremu ufa CPMS: `client_ca: { cert: certs/ca.pem, key: certs/ca-key.pem }`. Testowe CA i certyfikat
+serwera wygenerujesz przez `evtest certs`. Scenariusze `basic_auth_rejected` i `password_rotation`
+sprawdzają odrzucanie złych haseł i zmianę hasła przez CPMS. Całość: [security.md](security.md);
+spróbuj `npm run demo:secure`.
+
+## Jak przetestować aktualizacje firmware?
+
+Dodaj komendę, która w CPMS uruchamia aktualizację, i zestaw `firmware`:
+
+```yaml
+target:
+  commands:
+    update_firmware:
+      url: https://cpms/api/chargers/{{.ChargerID}}/firmware
+      body: '{"location":"https://fw.cpms/ac22-2.2.0.bin"}'
+suites: [firmware]
+```
+
+Ładowarki naprawdę pobierają plik (przez swoje łącze, więc awarie sieci działają też na pobieranie),
+czekają z instalacją na koniec sesji, restartują się i zgłaszają nową wersję. Akcja `firmware_fault`
+psuje część rolloutu (nieudane pobranie, zły podpis, nieudana instalacja, ładowarka, która nie wraca).
+Szczegóły: [firmware.md](firmware.md).

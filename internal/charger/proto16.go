@@ -20,7 +20,7 @@ func (proto16) formatError() string { return ocpp.ErrFormationViolation }
 func (proto16) boot(ctx context.Context, c *Charger, _ string) (string, int, error) {
 	p := c.p
 	req := &v16.BootNotificationReq{
-		ChargePointVendor: p.Vendor, ChargePointModel: p.Model, FirmwareVersion: p.Firmware,
+		ChargePointVendor: p.Vendor, ChargePointModel: p.Model, FirmwareVersion: c.Firmware(),
 		ChargePointSerialNumber: "SN-" + c.opts.ID, MeterType: "Virtual", MeterSerialNumber: "MTR-" + c.opts.ID,
 	}
 	var conf v16.BootNotificationConf
@@ -119,6 +119,13 @@ func (proto16) dataTransfer(ctx context.Context, c *Charger) (string, error) {
 	return conf.Status, err
 }
 
+func (proto16) firmwareStatus(ctx context.Context, c *Charger, status string, _ int) error {
+	if !v16.FirmwareStatuses[status] {
+		return nil // 2.0.1-only status (DownloadScheduled, InstallScheduled, InstallRebooting, InvalidSignature)
+	}
+	return c.doCall(ctx, "FirmwareStatusNotification", &v16.FirmwareStatusNotificationReq{Status: status}, nil)
+}
+
 func (proto16) invalidPayload() (string, any) {
 	return "StartTransaction", map[string]any{"connectorId": "one"}
 }
@@ -184,6 +191,11 @@ func (proto16) handle(c *Charger, msg *ocpp.Message, r *responder) {
 		if !r.decode(&req) {
 			return
 		}
+		if req.Key == "AuthorizationKey" {
+			c.event("command:configuration", "AuthorizationKey=(hidden)")
+			r.reply(v16.StatusConf{Status: c.setAuthorizationKey(req.Value)})
+			return
+		}
 		c.event("command:configuration", req.Key+"="+req.Value)
 		r.reply(v16.StatusConf{Status: c.changeConfiguration(req.Key, req.Value)})
 
@@ -246,6 +258,22 @@ func (proto16) handle(c *Charger, msg *ocpp.Message, r *responder) {
 			return
 		}
 		r.reply(v16.StatusConf{Status: c.changeAvailability(req.ConnectorId, req.Type == "Inoperative")})
+
+	case "UpdateFirmware":
+		var req v16.UpdateFirmwareReq
+		if !r.decode(&req) {
+			return
+		}
+		c.event("command:update_firmware", req.Location)
+		fr := FirmwareRequest{Location: req.Location, RetrieveAt: req.RetrieveDate}
+		if req.Retries != nil {
+			fr.Retries = *req.Retries
+		}
+		if req.RetryInterval != nil {
+			fr.RetryInterval = time.Duration(*req.RetryInterval) * time.Second
+		}
+		r.reply(v16.UpdateFirmwareConf{})
+		c.updateFirmware(fr)
 
 	case "ClearCache":
 		r.reply(v16.StatusConf{Status: "Accepted"})

@@ -31,8 +31,18 @@ func newTestCharger(t *testing.T) (*Charger, *httptest.Server) {
 // newTestChargerWith connects a charger configured with protocol to a mock
 // CPMS supporting cpmsProtocols (nil = mock default).
 func newTestChargerWith(t *testing.T, protocol string, cpmsProtocols []string) (*Charger, *httptest.Server) {
-	srv := httptest.NewServer(mockcpms.New(mockcpms.Options{PingInterval: time.Second, Protocols: cpmsProtocols}).Handler())
+	srv := newMock(t, mockcpms.Options{PingInterval: time.Second, Protocols: cpmsProtocols})
+	return runCharger(t, srv, protocol), srv
+}
+
+func newMock(t *testing.T, opts mockcpms.Options) *httptest.Server {
+	srv := httptest.NewServer(mockcpms.New(opts).Handler())
 	t.Cleanup(srv.Close)
+	return srv
+}
+
+// runCharger starts charger CP1 against srv and waits until it is online.
+func runCharger(t *testing.T, srv *httptest.Server, protocol string) *Charger {
 	c := New(Options{
 		ID: "CP1", URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ocpp/CP1", IDTag: "TAG1", RunID: "test", Protocol: protocol,
 		Profile: Profile{MeterInterval: 200 * time.Millisecond, PingInterval: time.Second, CallTimeout: 2 * time.Second,
@@ -42,7 +52,7 @@ func newTestChargerWith(t *testing.T, protocol string, cpmsProtocols []string) (
 	t.Cleanup(cancel)
 	go c.Run(ctx)
 	waitFor(t, "boot", 5*time.Second, c.Online)
-	return c, srv
+	return c
 }
 
 func TestSessionLifecycle(t *testing.T) {

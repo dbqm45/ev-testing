@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,9 +44,12 @@ type Target struct {
 	URL string `yaml:"url"`
 	// Protocol is ocpp1.6 (default), ocpp2.0.1 or auto (offer both, the CPMS
 	// picks). fleet.models[].protocol overrides it for a mixed fleet.
-	Protocol string            `yaml:"protocol"`
-	Version  string            `yaml:"version"`
-	Headers  map[string]string `yaml:"headers"`
+	Protocol string `yaml:"protocol"`
+	// Security is the OCPP Security Profile (Basic auth, TLS, client
+	// certificates) used by every charger.
+	Security fleet.SecuritySpec `yaml:"security"`
+	Version  string             `yaml:"version"`
+	Headers  map[string]string  `yaml:"headers"`
 	// Commands are HTTP calls into the CPMS API used to trigger Central
 	// System initiated operations (remote start, reset, ...). URL, body and
 	// headers are Go templates with .ChargerID, .IDTag, .ConnectorID,
@@ -183,7 +187,13 @@ type Scenario struct {
 	// Requires lists target.commands the scenario needs; without them the
 	// scenario is skipped.
 	Requires []string `yaml:"requires"`
-	Actions  []Action `yaml:"actions"`
+	// SecurityProfiles limits the scenario to targets using one of these
+	// security profiles (e.g. [1, 2] for Basic auth scenarios).
+	SecurityProfiles []int `yaml:"security_profiles"`
+	// Protocols limits the scenario to OCPP versions (e.g. ocpp2.0.1); it is
+	// skipped when no charger of the fleet negotiated one of them.
+	Protocols []string `yaml:"protocols"`
+	Actions   []Action `yaml:"actions"`
 }
 
 // ScenarioRef references a library scenario (use + params) and/or defines
@@ -221,9 +231,10 @@ type Action struct {
 	Connector int     `yaml:"connector"`
 	StartSoC  float64 `yaml:"start_soc"`
 
-	Fault   string `yaml:"fault"`
-	Kind    string `yaml:"kind"`
-	Message string `yaml:"message"`
+	Fault    string `yaml:"fault"`
+	Password string `yaml:"password"` // set_password
+	Kind     string `yaml:"kind"`
+	Message  string `yaml:"message"`
 
 	Command     string            `yaml:"command"`
 	Vars        map[string]string `yaml:"vars"`
@@ -257,6 +268,7 @@ var networkActions = map[string]bool{
 var chargerActions = map[string]bool{
 	"charging_start": true, "charging_stop": true, "ev_suspend": true, "ev_resume": true, "fault": true,
 	"clear_fault": true, "reboot": true, "send": true, "probe": true, "select": true,
+	"set_password": true, "firmware_fault": true, "clear_firmware_fault": true,
 }
 
 var otherActions = map[string]bool{"cpms_command": true, "http": true, "exec": true, "expect": true, "log": true}
@@ -349,6 +361,9 @@ func (d *Definition) applyDefaults() {
 func (d *Definition) Validate() error {
 	if d.Target.URL == "" && d.Matrix == nil {
 		return fmt.Errorf("target.url is required")
+	}
+	if err := d.Target.Security.Validate(d.Target.URL); err != nil {
+		return err
 	}
 	if _, err := charger.Offer(d.Target.Protocol); err != nil {
 		return fmt.Errorf("target.protocol: %w", err)
@@ -469,6 +484,11 @@ func (sc Scenario) validate() error {
 	if len(sc.Actions) == 0 {
 		return fmt.Errorf("no actions")
 	}
+	for _, p := range sc.Protocols {
+		if p != charger.ProtocolOCPP16 && p != charger.ProtocolOCPP201 {
+			return fmt.Errorf("protocols: %q is not %s or %s", p, charger.ProtocolOCPP16, charger.ProtocolOCPP201)
+		}
+	}
 	groups := map[string]bool{}
 	for i, a := range sc.Actions {
 		where := fmt.Sprintf("actions[%d] (%s)", i, a.Action)
@@ -488,6 +508,14 @@ func (sc Scenario) validate() error {
 		case "fault":
 			if _, ok := faultCodes()[a.Fault]; !ok {
 				return fmt.Errorf("%s: unknown fault %q (one of %s)", where, a.Fault, strings.Join(charger.FaultKinds(), ", "))
+			}
+		case "firmware_fault":
+			if !slices.Contains(charger.FirmwareFaultKinds(), a.Fault) {
+				return fmt.Errorf("%s: unknown firmware fault %q (one of %s)", where, a.Fault, strings.Join(charger.FirmwareFaultKinds(), ", "))
+			}
+		case "set_password":
+			if a.Password == "" {
+				return fmt.Errorf("%s: set_password needs password", where)
 			}
 		case "flap":
 			if a.Duration <= 0 {

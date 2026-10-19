@@ -63,6 +63,9 @@ type adapter interface {
 	chargingState(ctx context.Context, c *Charger, conn *Connector, tx *Transaction, status string)
 	stopTx(ctx context.Context, c *Charger, conn *Connector, tx *Transaction, s meterSample, reason string) error
 	dataTransfer(ctx context.Context, c *Charger) (string, error)
+	// firmwareStatus sends FirmwareStatusNotification (statuses the version
+	// does not know are skipped).
+	firmwareStatus(ctx context.Context, c *Charger, status string, requestID int) error
 
 	// handle answers a CALL initiated by the CPMS.
 	handle(c *Charger, msg *ocpp.Message, r *responder)

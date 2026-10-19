@@ -1,0 +1,33 @@
+name: firmware_install_failure
+id: FW-002
+category: Firmware
+description: Installation fails on part of the fleet; the chargers report InstallationFailed, keep their old firmware and keep working.
+tags: [firmware, chaos]
+requires: [update_firmware]
+params:
+  percentage: "10%"
+  within: "60s"
+actions:
+  - at: 0s
+    action: firmware_fault
+    fault: install_failed
+    where: idle
+    percentage: "{{.percentage}}"
+    duration: "{{.within}}"
+    save_as: failing
+  - at: 1s
+    action: cpms_command
+    command: update_firmware
+    group: failing
+  - at: 1s
+    action: expect
+    name: installation failure reported
+    group: failing
+    expect: { event: "firmware:InstallationFailed" }
+    within: "{{.within}}"
+  - at: 1s
+    action: expect
+    name: failing chargers stay online
+    group: failing
+    expect: { online: 100% }
+    within: 5s

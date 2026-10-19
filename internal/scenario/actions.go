@@ -94,7 +94,8 @@ func (r *run) execute(ctx context.Context, a Action) {
 
 func isRevertible(action string) bool {
 	switch action {
-	case "disconnect", "latency", "packet_loss", "bandwidth", "blackhole", "dns_failure", "tls_failure", "fault", "ev_suspend":
+	case "disconnect", "latency", "packet_loss", "bandwidth", "blackhole", "dns_failure", "tls_failure", "fault", "ev_suspend",
+		"firmware_fault", "set_password":
 		return true
 	}
 	return false
@@ -194,6 +195,22 @@ func (r *run) apply(ctx context.Context, a Action, c *charger.Charger) bool {
 		}
 	case "clear_fault":
 		c.ClearFault()
+	case "firmware_fault":
+		if err := c.InjectFirmwareFault(a.Fault); err != nil {
+			return false
+		}
+	case "clear_firmware_fault":
+		c.ClearFirmwareFault()
+	case "set_password":
+		r.mu.Lock()
+		if r.passwords == nil {
+			r.passwords = map[string]string{}
+		}
+		if _, ok := r.passwords[c.ID()]; !ok {
+			r.passwords[c.ID()] = c.Password()
+		}
+		r.mu.Unlock()
+		c.SetPassword(a.Password)
 	case "reboot":
 		mode := a.Mode
 		if mode == "" {
@@ -228,6 +245,17 @@ func (r *run) revert(a Action, c *charger.Charger) {
 		link.Update(func(n *netfault.Conditions) { n.TLSFailure = false })
 	case "fault":
 		c.ClearFault()
+	case "firmware_fault":
+		c.ClearFirmwareFault()
+	case "set_password":
+		r.mu.Lock()
+		pw, ok := r.passwords[c.ID()]
+		delete(r.passwords, c.ID())
+		r.mu.Unlock()
+		if !ok {
+			return
+		}
+		c.SetPassword(pw)
 	case "ev_suspend":
 		c.SuspendEV(false)
 	default:
@@ -538,7 +566,7 @@ func (e *Engine) doHTTP(ctx context.Context, cmd *HTTPCommand, vars commandVars)
 		}
 		req.Header.Set(k, hv)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := e.api.Do(req)
 	if err != nil {
 		return err
 	}

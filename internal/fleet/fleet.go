@@ -40,6 +40,7 @@ type Target struct {
 	URL      string
 	Protocol string // default for models without their own protocol
 	Headers  map[string]string
+	Security SecuritySpec
 }
 
 // Selector picks a subset of the fleet.
@@ -139,6 +140,13 @@ func New(spec Spec, target Target, hub *metrics.Hub, runID string, seed uint64, 
 		models = append(models, resolved{p, w})
 	}
 
+	if err := target.Security.Validate(target.URL); err != nil {
+		return nil, err
+	}
+	sec, err := newSecurityBuilder(target.Security)
+	if err != nil {
+		return nil, err
+	}
 	header := http.Header{}
 	for k, v := range target.Headers {
 		header.Set(k, v)
@@ -169,7 +177,11 @@ func New(spec Spec, target Target, hub *metrics.Hub, runID string, seed uint64, 
 		if profile.Protocol != "" {
 			protocol = profile.Protocol
 		}
-		c := charger.New(charger.Options{
+		security, err := sec.build(id)
+		if err != nil {
+			return nil, err
+		}
+		c := charger.New(charger.Options{Security: security,
 			ID: id, URL: url, Protocol: protocol, Header: header, Profile: profile,
 			IDTag: tag, RunID: runID, Hub: hub, Tracer: tracer,
 		})

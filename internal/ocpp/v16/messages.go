@@ -273,6 +273,30 @@ type GetLocalListVersionConf struct {
 	ListVersion int `json:"listVersion"`
 }
 
+type UpdateFirmwareReq struct {
+	Location      string    `json:"location"`
+	RetrieveDate  time.Time `json:"retrieveDate"`
+	Retries       *int      `json:"retries,omitempty"`
+	RetryInterval *int      `json:"retryInterval,omitempty"`
+}
+
+type UpdateFirmwareConf struct{}
+
+// FirmwareStatus values (FirmwareStatusNotification.req).
+var FirmwareStatuses = map[string]bool{"Downloaded": true, "DownloadFailed": true, "Downloading": true, "Idle": true,
+	"InstallationFailed": true, "Installing": true, "Installed": true}
+
+type FirmwareStatusNotificationReq struct {
+	Status string `json:"status"`
+}
+
+// SecurityEventNotificationReq is part of the OCPP 1.6 security extension.
+type SecurityEventNotificationReq struct {
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	TechInfo  string    `json:"techInfo,omitempty"`
+}
+
 // Required lists mandatory payload fields of Charge Point initiated requests.
 // The mock Central System uses it to answer malformed requests with
 // OccurenceConstraintViolation, as the specification requires.
@@ -287,4 +311,5 @@ var Required = map[string][]string{
 	"DataTransfer":                  {"vendorId"},
 	"DiagnosticsStatusNotification": {"status"},
 	"FirmwareStatusNotification":    {"status"},
+	"SecurityEventNotification":     {"type", "timestamp"},
 }

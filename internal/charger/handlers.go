@@ -211,6 +211,13 @@ func (c *Charger) trigger(message string) bool {
 			c.Send(c.lifetime(), message)
 		}()
 		return true
+	case "FirmwareStatusNotification":
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			status, id := c.FirmwareStatus()
+			c.sendFirmwareStatus(c.lifetime(), status, id)
+		}()
+		return true
 	case "MeterValues":
 		go func() {
 			time.Sleep(50 * time.Millisecond)
@@ -244,7 +251,7 @@ func (c *Charger) triggerMeterValues() {
 
 // --- configuration (OCPP 1.6 keys; OCPP 2.0.1 variables map onto them) ---
 
-var readonlyKeys = map[string]bool{"NumberOfConnectors": true, "SupportedFeatureProfiles": true}
+var readonlyKeys = map[string]bool{"NumberOfConnectors": true, "SupportedFeatureProfiles": true, "SecurityProfile": true}
 
 func (c *Charger) configLocked() map[string]string {
 	cfg := map[string]string{
@@ -252,7 +259,8 @@ func (c *Charger) configLocked() map[string]string {
 		"MeterValueSampleInterval": strconv.Itoa(int(c.meterInterval / time.Second)),
 		"WebSocketPingInterval":    strconv.Itoa(int(c.p.PingInterval / time.Second)),
 		"NumberOfConnectors":       strconv.Itoa(len(c.connectors)),
-		"SupportedFeatureProfiles": "Core,LocalAuthListManagement,RemoteTrigger,SmartCharging",
+		"SupportedFeatureProfiles": "Core,FirmwareManagement,LocalAuthListManagement,RemoteTrigger,SmartCharging",
+		"SecurityProfile":          strconv.Itoa(c.opts.Security.Profile),
 	}
 	for k, v := range c.config {
 		cfg[k] = v

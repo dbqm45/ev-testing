@@ -19,7 +19,7 @@ func TestDoHTTPFailIfAndBasicAuth(t *testing.T) {
 		w.Write([]byte(`{"successResponses":[{"chargeBoxId":"` + r.URL.Query().Get("id") + `","response":"Rejected"}]}`))
 	}))
 	defer srv.Close()
-	e := &Engine{}
+	e := &Engine{api: http.DefaultClient}
 	cmd := &HTTPCommand{URL: srv.URL + "/?id={{.ChargerID}}", BasicAuth: "admin:secret"}
 	if err := e.doHTTP(context.Background(), cmd, commandVars{ChargerID: "CP1"}); err != nil {
 		t.Fatalf("without fail_if the request should pass: %v", err)

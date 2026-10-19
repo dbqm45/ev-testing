@@ -73,16 +73,48 @@ CPMS nie wybrał żadnej z oferowanych wersji (ładowarka wtedy próbuje swojej 
 | odblokowanie złącza | `UnlockConnector` (kończy sesję) | `UnlockConnector` (`OngoingAuthorizedTransaction`, gdy trwa transakcja) |
 | smart charging | `SetChargingProfile`, `ClearChargingProfile`, `GetCompositeSchedule` | to samo w schemacie 2.0.1 (`ChargingStationMaxProfile`, `TxDefaultProfile`, `TxProfile`) |
 | konfiguracja | `GetConfiguration` / `ChangeConfiguration` | `GetVariables` / `SetVariables` (patrz niżej) |
+| aktualizacja firmware | `UpdateFirmware` → `FirmwareStatusNotification` | to samo (+ `requestId`, `installDateTime`, statusy `DownloadScheduled`, `InstallScheduled`, `InstallRebooting`, `InvalidSignature`) – [firmware.md](firmware.md) |
+| bezpieczeństwo | Security Profiles 1–3, `AuthorizationKey`, `SecurityEventNotification` | Security Profiles 1–3, `SecurityCtrlr.BasicAuthPassword`, `SecurityEventNotification` – [security.md](security.md) |
+| raport modelu urządzenia | – (`GetConfiguration` zwraca wszystkie klucze) | `GetBaseReport` / `GetReport` → `NotifyReport` (patrz niżej) |
 | pozostałe | `TriggerMessage`, `ChangeAvailability`, `ClearCache`, `GetLocalListVersion`, `DataTransfer` | to samo w schemacie 2.0.1 |
 | nieobsługiwane akcje | `CALLERROR NotImplemented` | `CALLERROR NotImplemented` |
 | błędna ramka | `FormationViolation` | `FormatViolation` |
 
-Zmienne Device Model obsługiwane przez `GetVariables`/`SetVariables`:
-`OCPPCommCtrlr.HeartbeatInterval`, `OCPPCommCtrlr.WebSocketPingInterval`,
-`SampledDataCtrlr.TxUpdatedInterval`, `SampledDataCtrlr.TxUpdatedMeasurands`,
-`AuthCtrlr.AuthorizeRemoteStart`, `AuthCtrlr.LocalAuthorizeOffline`,
-`TxCtrlr.StopTxOnInvalidId`, `TxCtrlr.EVConnectionTimeOut`. Inne komponenty →
-`UnknownComponent`, inne zmienne → `UnknownVariable`.
+## Model urządzenia (Device Model, OCPP 2.0.1)
+
+Ładowarka 2.0.1 ma jeden model urządzenia, z którego korzystają `GetVariables`, `SetVariables`,
+`GetBaseReport` i `GetReport`:
+
+| Komponent | Zmienne | Zapis |
+|---|---|---|
+| `ChargingStation` | `Model`, `VendorName`, `AvailabilityState`, `Available`, `Problem`, `SupplyPhases` | – |
+| `Controller` | `FirmwareVersion`, `SerialNumber` | – |
+| `EVSE` (każde złącze ładowarki = jedno EVSE) | `AvailabilityState`, `Available`, `Problem`, `SupplyPhases`, `Power` (W, `maxLimit` = moc modelu) | – |
+| `Connector` (EVSE *n*, złącze 1) | `AvailabilityState`, `Available`, `Problem`, `ConnectorType` (`cType2` / `cCCS2`) | – |
+| `OCPPCommCtrlr` | `HeartbeatInterval`, `WebSocketPingInterval`, `MessageTimeout` | dwie pierwsze |
+| `SampledDataCtrlr` | `Enabled`, `TxUpdatedInterval`, `TxUpdatedMeasurands` | dwie ostatnie |
+| `AuthCtrlr` | `Enabled`, `AuthorizeRemoteStart`, `LocalAuthorizeOffline` | dwie ostatnie |
+| `TxCtrlr` | `EVConnectionTimeOut`, `StopTxOnInvalidId` | obie |
+| `SmartChargingCtrlr` | `Enabled`, `RateUnit` | – |
+| `DeviceDataCtrlr` | `ItemsPerMessage` (instancje `GetReport`, `GetVariables`, `SetVariables`; 20) | – |
+
+Wartości są bieżące: `AvailabilityState`/`Problem` odzwierciedlają awarie i dostępność złączy,
+`Power` – aktywny limit smart charging. Zmienne EVSE i złącza trzeba adresować z `evse.id`
+(i `connectorId` dla `Connector`), tak jak wymaga specyfikacja.
+
+- `GetVariables`: `UnknownComponent` / `UnknownVariable` dla nieznanych, `NotSupportedAttributeType`
+  dla atrybutu innego niż `Actual`.
+- `SetVariables`: zmienne tylko do odczytu → `Rejected`; `WebSocketPingInterval` → `RebootRequired`.
+- `GetBaseReport`: `FullInventory` (wszystko), `ConfigurationInventory` (zmienne zapisywalne),
+  `SummaryInventory` (`AvailabilityState`, `Available`, `Problem`); inna wartość → `NotSupported`.
+- `GetReport`: filtr `componentVariable` (komponent, opcjonalnie EVSE i zmienna) i `componentCriteria`
+  (komponenty, których zmienna `Active`/`Available`/`Enabled`/`Problem` ma wartość `true`); pusty wynik
+  → `EmptyResultSet` bez raportu.
+- Raport wysyłany jest po odpowiedzi jako seria `NotifyReport` po 20 zmiennych (`seqNo` od 0, `tbc`
+  w każdej poza ostatnią). Prośba o raport zaraz po `BootNotification` (częsta w CSMS) jest
+  obsługiwana – ładowarka czeka z raportem, aż zakończy start.
+- Zdarzenia: `command:get_report` (prośba dotarła), `report_sent` (wszystkie części przyjęte przez
+  CSMS), `report_failed` (CSMS odrzucił którąś część albo nie odpowiedział).
 
 ## Scenariusze niezależne od wersji
 
@@ -93,7 +125,7 @@ wersjami. Komendy CPMS są dostępne w dwóch postaciach:
   `received:RequestStartTransaction` w 2.0.1),
 - `command:<nazwa>` – to samo bez względu na wersję: `command:remote_start`, `command:remote_stop`,
   `command:reset`, `command:unlock`, `command:charging_profile`, `command:clear_charging_profile`,
-  `command:availability`, `command:trigger`, `command:configuration`.
+  `command:availability`, `command:trigger`, `command:configuration`, `command:get_report` (2.0.1).
 
 Scenariusze z biblioteki używają `command:*`. Statusy w oczekiwaniach (`status: Charging`) są
 statusami ładowarki w słownictwie 1.6 (bardziej szczegółowym) również przy 2.0.1.
@@ -125,12 +157,16 @@ Mock CPMS akceptuje obie postaci.
 ładowarka (domyślnie `ocpp2.0.1,ocpp1.6`). `--protocols ocpp1.6` udaje CPMS tylko 1.6 – dobre do
 sprawdzenia, czy flota `auto` poprawnie schodzi do 1.6. REST API (`/api/chargers/{id}/...`) jest
 wspólne – mock tłumaczy komendę na wersję, którą mówi dana ładowarka. `GET /api/chargers` pokazuje
-wynegocjowany protokół każdej ładowarki.
+wynegocjowany protokół każdej ładowarki i podsumowanie jej ostatniego raportu modelu urządzenia
+(`report`: liczba zmiennych, wiadomości, komponenty, czy raport jest kompletny). Komenda REST
+`report` wysyła `GetBaseReport` (`{"type":"FullInventory"}`; dla 1.6 – `GetConfiguration`), a flaga
+`--base-report-on-boot` każe mockowi prosić o raport zaraz po `BootNotification`, jak robi wiele CSMS.
 
 ## Ograniczenia (świadome uproszczenia)
 
-- 2.0.1: brak Security Profiles 2/3 (certyfikaty klienta), `NotifyReport`/`GetBaseReport`,
-  rezerwacji, lokalnej listy autoryzacji, aktualizacji firmware i logów, kosztów (`CostUpdated`).
+- 2.0.1: brak zarządzania certyfikatami przez OCPP (`SignCertificate`, `InstallCertificate`…),
+  monitoringu zmiennych (`SetVariableMonitoring`, `NotifyEvent` z monitorów), rezerwacji, lokalnej
+  listy autoryzacji, logów diagnostycznych, kosztów (`CostUpdated`).
   Ładowarka po każdym połączeniu wysyła `BootNotification` (także po samej utracie sieci).
 - Flota mieszana działa w jednym przebiegu, ale porównanie `compare` dwóch przebiegów z różnymi
   wersjami porównuje też różne nazwy akcji (`StartTransaction` vs `TransactionEvent`).

@@ -1,0 +1,38 @@
+name: firmware_update_during_charging
+id: FW-004
+category: Firmware
+description: A firmware update arrives during charging; the charger finishes the session before installing (no interrupted transaction).
+tags: [firmware]
+requires: [update_firmware]
+params:
+  percentage: "10%"
+  session: "15s"
+actions:
+  - at: 0s
+    action: charging_start
+    where: idle
+    percentage: "{{.percentage}}"
+    duration: "{{.session}}"
+    save_as: charging
+  - at: 3s
+    action: cpms_command
+    command: update_firmware
+    group: charging
+  - at: 3s
+    action: expect
+    name: installation waits for the session
+    group: charging
+    expect: { event: firmware_install_waiting }
+    within: 20s
+  - at: 3s
+    action: expect
+    name: session completed normally
+    group: charging
+    expect: { event: tx_stopped }
+    within: "{{.session}}"
+  - at: 3s
+    action: expect
+    name: firmware installed after the session
+    group: charging
+    expect: { event: firmware_updated }
+    within: 90s

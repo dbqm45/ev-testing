@@ -1,0 +1,31 @@
+name: firmware_update
+id: FW-001
+category: Firmware
+description: The CPMS updates firmware (UpdateFirmware); chargers download it, install, reboot and report Installed with the new version.
+tags: [firmware, conformance-ocpp16, conformance-ocpp201]
+requires: [update_firmware]
+params:
+  percentage: "20%"
+  within: "90s"
+actions:
+  - at: 0s
+    action: cpms_command
+    command: update_firmware
+    where: idle
+    percentage: "{{.percentage}}"
+    save_as: updated
+  - at: 0s
+    action: expect
+    name: UpdateFirmware delivered
+    group: updated
+    expect: { event: "command:update_firmware" }
+    within: 15s
+  - at: 0s
+    action: expect
+    name: firmware installed and reported
+    group: updated
+    expect: { event: firmware_updated }
+    within: "{{.within}}"
+thresholds:
+  actions:
+    FirmwareStatusNotification: { max_error_rate: 0% }
