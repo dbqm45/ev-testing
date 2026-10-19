@@ -230,26 +230,6 @@ func limitFromProfile201(c *Charger, p *v201.ChargingProfile) float64 {
 	return c.limitInW(s.ChargingRateUnit, period.Limit, period.NumberPhases)
 }
 
-// variables201 maps device model variables (component -> variable) onto
-// the charger configuration keys.
-var variables201 = map[string]map[string]string{
-	"OCPPCommCtrlr":    {"HeartbeatInterval": "HeartbeatInterval", "WebSocketPingInterval": "WebSocketPingInterval"},
-	"SampledDataCtrlr": {"TxUpdatedInterval": "MeterValueSampleInterval", "TxUpdatedMeasurands": "MeterValuesSampledData"},
-	"AuthCtrlr":        {"AuthorizeRemoteStart": "AuthorizeRemoteTxRequests", "LocalAuthorizeOffline": "LocalAuthorizeOffline"},
-	"TxCtrlr":          {"StopTxOnInvalidId": "StopTransactionOnInvalidId", "EVConnectionTimeOut": "ConnectionTimeOut"},
-}
-
-func lookupVariable201(comp, variable string) (key, status string) {
-	vars, ok := variables201[comp]
-	if !ok {
-		return "", "UnknownComponent"
-	}
-	if key, ok = vars[variable]; !ok {
-		return "", "UnknownVariable"
-	}
-	return key, "Accepted"
-}
-
 func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 	status := func(s string) { r.reply(v201.StatusResponse{Status: s}) }
 	switch msg.Action {
@@ -373,16 +353,17 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 		if !r.decode(&req) {
 			return
 		}
+		model := c.deviceModel()
 		var resp v201.GetVariablesResponse
 		for _, d := range req.GetVariableData {
 			res := v201.GetVariableResult{Component: d.Component, Variable: d.Variable, AttributeType: d.AttributeType}
-			key, st := lookupVariable201(d.Component.Name, d.Variable.Name)
+			v, st := lookupVariable(model, d.Component, d.Variable)
+			if st == "Accepted" && d.AttributeType != "" && d.AttributeType != "Actual" {
+				st = "NotSupportedAttributeType"
+			}
 			if st == "Accepted" {
-				if v, ok := c.configValue(key); ok {
-					res.AttributeValue = &v
-				} else {
-					st = "UnknownVariable"
-				}
+				value := v.value
+				res.AttributeValue = &value
 			}
 			res.AttributeStatus = st
 			resp.GetVariableResult = append(resp.GetVariableResult, res)
@@ -394,14 +375,20 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 		if !r.decode(&req) {
 			return
 		}
+		model := c.deviceModel()
 		var resp v201.SetVariablesResponse
 		for _, d := range req.SetVariableData {
 			res := v201.SetVariableResult{Component: d.Component, Variable: d.Variable, AttributeType: d.AttributeType}
-			key, st := lookupVariable201(d.Component.Name, d.Variable.Name)
-			if st == "Accepted" {
+			v, st := lookupVariable(model, d.Component, d.Variable)
+			switch {
+			case st != "Accepted":
+			case d.AttributeType != "" && d.AttributeType != "Actual":
+				st = "NotSupportedAttributeType"
+			case !v.writable:
+				st = "Rejected"
+			default:
 				c.event("command:configuration", fmt.Sprintf("%s.%s=%s", d.Component.Name, d.Variable.Name, d.AttributeValue))
-				st = c.changeConfiguration(key, d.AttributeValue)
-				if st == "NotSupported" {
+				if st = c.changeConfiguration(v.key, d.AttributeValue); st == "NotSupported" {
 					st = "UnknownVariable"
 				}
 			}
@@ -409,6 +396,34 @@ func (proto201) handle(c *Charger, msg *ocpp.Message, r *responder) {
 			resp.SetVariableResult = append(resp.SetVariableResult, res)
 		}
 		r.reply(resp)
+
+	case "GetBaseReport":
+		var req v201.GetBaseReportRequest
+		if !r.decode(&req) {
+			return
+		}
+		c.event("command:get_report", fmt.Sprintf("GetBaseReport %s, requestId %d", req.ReportBase, req.RequestId))
+		vars, ok := baseReport(c.deviceModel(), req.ReportBase)
+		if !ok {
+			status("NotSupported")
+			return
+		}
+		status("Accepted")
+		go c.sendReport(req.RequestId, vars)
+
+	case "GetReport":
+		var req v201.GetReportRequest
+		if !r.decode(&req) {
+			return
+		}
+		c.event("command:get_report", fmt.Sprintf("GetReport, requestId %d", req.RequestId))
+		vars := customReport(c.deviceModel(), req)
+		if len(vars) == 0 {
+			status("EmptyResultSet")
+			return
+		}
+		status("Accepted")
+		go c.sendReport(req.RequestId, vars)
 
 	case "ClearCache":
 		status("Accepted")

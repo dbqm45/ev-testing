@@ -361,6 +361,64 @@ type SetVariablesResponse struct {
 	SetVariableResult []SetVariableResult `json:"setVariableResult"`
 }
 
+// --- Device model reports ---
+
+// ReportBaseEnumType values (GetBaseReportRequest).
+const (
+	ReportConfigurationInventory = "ConfigurationInventory"
+	ReportFullInventory          = "FullInventory"
+	ReportSummaryInventory       = "SummaryInventory"
+)
+
+type GetBaseReportRequest struct {
+	RequestId  int    `json:"requestId"`
+	ReportBase string `json:"reportBase"`
+}
+
+type ComponentVariable struct {
+	Component Component `json:"component"`
+	Variable  *Variable `json:"variable,omitempty"`
+}
+
+type GetReportRequest struct {
+	RequestId         int                 `json:"requestId"`
+	ComponentCriteria []string            `json:"componentCriteria,omitempty"` // Active | Available | Enabled | Problem
+	ComponentVariable []ComponentVariable `json:"componentVariable,omitempty"`
+}
+
+type VariableAttribute struct {
+	Type       string  `json:"type,omitempty"` // Actual | Target | MinSet | MaxSet
+	Value      *string `json:"value,omitempty"`
+	Mutability string  `json:"mutability,omitempty"` // ReadOnly | WriteOnly | ReadWrite
+	Persistent bool    `json:"persistent"`
+	Constant   bool    `json:"constant"`
+}
+
+type VariableCharacteristics struct {
+	Unit               string   `json:"unit,omitempty"`
+	DataType           string   `json:"dataType"` // string | decimal | integer | dateTime | boolean | OptionList | SequenceList | MemberList
+	MaxLimit           *float64 `json:"maxLimit,omitempty"`
+	ValuesList         string   `json:"valuesList,omitempty"`
+	SupportsMonitoring bool     `json:"supportsMonitoring"`
+}
+
+type ReportData struct {
+	Component               Component                `json:"component"`
+	Variable                Variable                 `json:"variable"`
+	VariableAttribute       []VariableAttribute      `json:"variableAttribute"`
+	VariableCharacteristics *VariableCharacteristics `json:"variableCharacteristics,omitempty"`
+}
+
+type NotifyReportRequest struct {
+	RequestId   int          `json:"requestId"`
+	GeneratedAt time.Time    `json:"generatedAt"`
+	Tbc         bool         `json:"tbc,omitempty"`
+	SeqNo       int          `json:"seqNo"`
+	ReportData  []ReportData `json:"reportData,omitempty"`
+}
+
+type NotifyReportResponse struct{}
+
 type GetLocalListVersionResponse struct {
 	VersionNumber int `json:"versionNumber"`
 }

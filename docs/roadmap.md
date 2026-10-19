@@ -14,8 +14,9 @@ Walidacja na prawdziwym CPMS: SteVe 3.14.1 (`npm run steve`, `deploy/steve/`) �
 
 ## Najbliższe kroki techniczne
 
-1. ✅ OCPP 2.0.1 za tym samym interfejsem ładowarki ([protocols.md](protocols.md)); dalej: NotifyReport/GetBaseReport,
-   Security Profiles 2/3, rezerwacje, OCPP 2.1.
+1. ✅ OCPP 2.0.1 za tym samym interfejsem ładowarki ([protocols.md](protocols.md)), ✅ model urządzenia
+   i raporty (`GetBaseReport`/`GetReport` → `NotifyReport`); dalej: Security Profiles 2/3, aktualizacja
+   firmware (1.6 i 2.0.1, scenariusze rolloutu), rezerwacje, OCPP 2.1.
 2. Roaming OCPI jako osobna sekcja testu (wirtualny partner eMSP/CPO, sesje, CDR, taryfy).
 3. Tryb rozproszony floty (gRPC/HTTP koordynator, shardowanie po ID ładowarki).
 4. OpenTelemetry: span per wywołanie OCPP z correlation ID, eksport do Tempo/Jaeger.

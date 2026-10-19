@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,19 +51,24 @@ type Options struct {
 	MaxConnections int
 	// Lenient disables payload validation.
 	Lenient bool
+	// BaseReportOnBoot asks every OCPP 2.0.1 charger for its device model
+	// (GetBaseReport FullInventory) right after an accepted BootNotification,
+	// as many CSMS do.
+	BaseReportOnBoot bool
 
 	Logger *slog.Logger
 }
 
 // Server is the mock Central System.
 type Server struct {
-	opts     Options
-	upgrader websocket.Upgrader
-	txSeq    atomic.Int64
-	startSeq atomic.Int64 // OCPP 2.0.1 remoteStartId
-	msgIn    atomic.Int64
-	msgOut   atomic.Int64
-	rejected atomic.Int64
+	opts      Options
+	upgrader  websocket.Upgrader
+	txSeq     atomic.Int64
+	startSeq  atomic.Int64 // OCPP 2.0.1 remoteStartId
+	reportSeq atomic.Int64 // OCPP 2.0.1 GetBaseReport requestId
+	msgIn     atomic.Int64
+	msgOut    atomic.Int64
+	rejected  atomic.Int64
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -97,6 +103,7 @@ type session struct {
 	booted     bool
 	lastSeen   time.Time
 	connectors map[int]string
+	report     *ReportInfo // last device model report (OCPP 2.0.1 NotifyReport)
 }
 
 // New creates a server.
@@ -351,6 +358,10 @@ func (ss *session) handle(msg *ocpp.Message) {
 		return
 	}
 	ss.send(ocpp.Result(msg.ID, resp))
+	if msg.Action == "BootNotification" && ss.is201() && o.BaseReportOnBoot && o.BootStatus == v201.RegistrationAccepted {
+		go ss.srv.Call(context.Background(), ss.id, "GetBaseReport",
+			v201.GetBaseReportRequest{RequestId: int(ss.srv.reportSeq.Add(1)), ReportBase: v201.ReportFullInventory})
+	}
 }
 
 func tagStatus(tag string) string {
@@ -555,6 +566,31 @@ func (ss *session) dispatch201(msg *ocpp.Message) (any, *ocpp.CallError) {
 		return v201.StatusNotificationResponse{}, nil
 	case "DataTransfer":
 		return v201.DataTransferResponse{Status: "Accepted"}, nil
+	case "NotifyReport":
+		var req v201.NotifyReportRequest
+		if e := decode(&req); e != nil {
+			return nil, e
+		}
+		ss.mu.Lock()
+		if ss.report == nil || ss.report.RequestID != req.RequestId || req.SeqNo == 0 {
+			ss.report = &ReportInfo{RequestID: req.RequestId}
+		}
+		r := ss.report
+		r.Messages++
+		r.Variables += len(req.ReportData)
+		r.Complete = !req.Tbc
+		r.ReceivedAt = now
+		for _, d := range req.ReportData {
+			name := d.Component.Name
+			if d.Component.Evse != nil {
+				name += fmt.Sprintf("[%d]", d.Component.Evse.Id)
+			}
+			if !slices.Contains(r.Components, name) {
+				r.Components = append(r.Components, name)
+			}
+		}
+		ss.mu.Unlock()
+		return v201.NotifyReportResponse{}, nil
 	default: // MeterValues, NotifyEvent, status notifications
 		return struct{}{}, nil
 	}
@@ -600,6 +636,25 @@ var (
 	errTimeout      = fmt.Errorf("charge point did not answer")
 )
 
+// ReportInfo summarises the last device model report of a charger.
+type ReportInfo struct {
+	RequestID  int       `json:"request_id"`
+	Messages   int       `json:"messages"`
+	Variables  int       `json:"variables"`
+	Complete   bool      `json:"complete"` // the last message (tbc=false) arrived
+	Components []string  `json:"components"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
+func (r *ReportInfo) copy() *ReportInfo {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.Components = slices.Clone(r.Components)
+	return &c
+}
+
 // ChargerInfo is returned by the REST API.
 type ChargerInfo struct {
 	ID         string         `json:"id"`
@@ -611,6 +666,7 @@ type ChargerInfo struct {
 	Connected  time.Time      `json:"connected_at"`
 	LastSeen   time.Time      `json:"last_seen"`
 	Connectors map[int]string `json:"connectors"`
+	Report     *ReportInfo    `json:"report,omitempty"`
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -623,7 +679,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 			conns[k] = v
 		}
 		out = append(out, ChargerInfo{ID: ss.id, Protocol: ss.proto, Vendor: ss.vendor, Model: ss.model, Firmware: ss.firmware,
-			Booted: ss.booted, Connected: ss.connected, LastSeen: ss.lastSeen, Connectors: conns})
+			Booted: ss.booted, Connected: ss.connected, LastSeen: ss.lastSeen, Connectors: conns, Report: ss.report.copy()})
 		ss.mu.Unlock()
 	}
 	s.mu.Unlock()
@@ -669,7 +725,9 @@ func (b commandBody) transactionID() string {
 
 // handleCommand implements POST /api/chargers/{id}/{command} with commands
 // remote-start, remote-stop, reset, unlock, charging-profile,
-// clear-charging-profile, trigger, configuration and availability. The
+// clear-charging-profile, trigger, configuration, availability and report
+// (GetBaseReport; type = FullInventory, ConfigurationInventory or
+// SummaryInventory). The
 // request is translated to the OCPP version the charger is connected with.
 func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	id, command := r.PathValue("id"), r.PathValue("command")
@@ -760,6 +818,8 @@ func (s *Server) command16(command string, body commandBody, txID string) (strin
 		return "ClearChargingProfile", v16.ClearChargingProfileReq{}, true
 	case "trigger":
 		return "TriggerMessage", v16.TriggerMessageReq{RequestedMessage: body.Message}, true
+	case "report": // OCPP 1.6 has no device model; GetConfiguration returns all keys
+		return "GetConfiguration", v16.GetConfigurationReq{}, true
 	case "configuration":
 		return "ChangeConfiguration", v16.ChangeConfigurationReq{Key: body.Key, Value: body.Value}, true
 	case "availability":
@@ -818,6 +878,11 @@ func (s *Server) command201(command string, body commandBody, txID string) (stri
 		return "ClearChargingProfile", v201.ClearChargingProfileRequest{}, true
 	case "trigger":
 		return "TriggerMessage", v201.TriggerMessageRequest{RequestedMessage: body.Message}, true
+	case "report":
+		if body.Type == "" {
+			body.Type = v201.ReportFullInventory
+		}
+		return "GetBaseReport", v201.GetBaseReportRequest{RequestId: int(s.reportSeq.Add(1)), ReportBase: body.Type}, true
 	case "configuration":
 		name := body.Key
 		if v, ok := variables201[name]; ok {

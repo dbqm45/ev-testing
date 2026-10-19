@@ -26,6 +26,7 @@ target:
     remote_start: { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-start", body: '{"idTag":"{{.IDTag}}"}' }
     remote_stop:  { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/remote-stop", body: '{"transactionId":"{{.TransactionID}}"}' }
     reset:        { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/reset", body: '{"type":"Soft"}' }
+    base_report:  { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/report", body: '{"type":"FullInventory"}' }
     unlock:       { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/unlock", body: '{"connectorId":{{.ConnectorID}}}' }
     set_charging_profile: { method: POST, url: "http://%[1]s/api/chargers/{{.ChargerID}}/charging-profile", body: '{"connectorId":{{.ConnectorID}},"limitW":7400}' }
 fleet:
@@ -55,6 +56,7 @@ scenarios:
     params: { outage: 12s, recovery: 60s }
   - use: hardware_fault
     params: { fault_duration: 5s }
+  - use: base_report        # OCPP 2.0.1 only, skipped on a 1.6 fleet
 `
 
 func cmdDemo(ctx context.Context, args []string) int {

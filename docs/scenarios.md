@@ -68,6 +68,8 @@ Zmienne szablonu: `.ChargerID`, `.ChargerTag` (tag RFID ładowarki z `fleet.id_t
 zawsze błędem; `fail_if` dodaje własne wzorce – potrzebne, gdy CPMS zwraca HTTP 200 także przy
 odmowie ładowarki (np. SteVe).
 Scenariusze biblioteki deklarują `requires:`; bez odpowiednich komend są pomijane (`SKIP`).
+Scenariusz z `protocols: [ocpp2.0.1]` jest pomijany, gdy żadna ładowarka floty nie rozmawia tą wersją.
+Komenda `base_report` (scenariusz `base_report`) powinna wywołać w CPMS `GetBaseReport` dla ładowarki.
 
 ### Przygotowanie CPMS (`provision`)
 
@@ -98,6 +100,8 @@ Wynik każdego kroku jest sprawdzeniem w scenariuszu `fleet_bootstrap`. Kompletn
   duration: 2m                 # opcjonalnie; domyślnie koniec po wykonaniu wszystkich akcji + settle
   isolation: true              # po scenariuszu: czyszczenie awarii, zatrzymanie sesji, test powrotu floty
   thresholds: { max_reconnect_time: 20s }
+  requires: [remote_start]     # potrzebne target.commands; bez nich SKIP
+  protocols: [ocpp2.0.1]       # tylko dla tych wersji OCPP; bez takich ładowarek SKIP
   actions: [...]
 ```
 
@@ -176,9 +180,10 @@ Wzorce zdarzeń obsługują `*`. Najważniejsze zdarzenia: `connected`, `connect
 `authorize_accepted|rejected|offline`, `tx_started`, `tx_started_offline`, `tx_confirmed`,
 `tx_rejected`, `tx_start_failed`, `tx_stopped`, `meter_values_ok`, `queued:<Action>`,
 `queue_flushed`, `status:<Status>`, `received:<Action>` (nazwa wiadomości na drucie),
-`command:remote_start|remote_stop|reset|unlock|charging_profile|clear_charging_profile|availability|trigger|configuration`
+`command:remote_start|remote_stop|reset|unlock|charging_profile|clear_charging_profile|availability|trigger|configuration|get_report`
 (komenda CPMS niezależnie od wersji OCPP), `call_error:<Action>:<Code>`,
 `timeout:<Action>`, `fault:<kind>`, `fault_cleared`, `charging_profile_applied`, `reboot`,
+`report_sent`, `report_failed` (raport modelu urządzenia 2.0.1),
 `probe:<kind>:<wynik>`, `cpms_command:<name>:ok|failed`, `action:<akcja>`.
 
 ## Progi

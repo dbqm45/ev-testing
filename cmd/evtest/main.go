@@ -540,6 +540,7 @@ type mockFlags struct {
 	maxConn         *int
 	bootStatus      *string
 	lenient         *bool
+	baseReport      *bool
 	protocols       *string
 }
 
@@ -555,13 +556,15 @@ func registerMockFlags(fs *flag.FlagSet) *mockFlags {
 		maxConn:         fs.Int("max-connections", 0, "refuse connections beyond this number"),
 		bootStatus:      fs.String("boot-status", "Accepted", "BootNotification status: Accepted, Pending or Rejected"),
 		lenient:         fs.Bool("lenient", false, "BUG: accept payloads with missing required fields"),
+		baseReport:      fs.Bool("base-report-on-boot", false, "ask OCPP 2.0.1 chargers for their device model (GetBaseReport) after BootNotification, as many CSMS do"),
 		protocols:       fs.String("protocols", "ocpp2.0.1,ocpp1.6", "supported OCPP versions in order of preference"),
 	}
 }
 
 func (m *mockFlags) options() (mockcpms.Options, error) {
 	o := mockcpms.Options{HeartbeatInterval: *m.heartbeat, PingInterval: *m.ping, Latency: *m.latency,
-		RejectDuplicate: *m.rejectDuplicate, MaxConnections: *m.maxConn, BootStatus: *m.bootStatus, Lenient: *m.lenient}
+		RejectDuplicate: *m.rejectDuplicate, MaxConnections: *m.maxConn, BootStatus: *m.bootStatus, Lenient: *m.lenient,
+		BaseReportOnBoot: *m.baseReport}
 	for _, p := range strings.Split(*m.protocols, ",") {
 		if p = strings.TrimSpace(p); p == "" {
 			continue

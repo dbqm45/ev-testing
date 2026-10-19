@@ -1,0 +1,32 @@
+name: base_report
+id: DM-001
+category: Device Model
+description: The CPMS reads the device model (GetBaseReport); chargers send it in NotifyReport messages the CPMS accepts (OCPP 2.0.1).
+tags: [conformance-ocpp201]
+requires: [base_report]
+protocols: [ocpp2.0.1]
+params:
+  percentage: "20%"
+actions:
+  - at: 0s
+    action: cpms_command
+    command: base_report
+    protocol: ocpp2.0.1
+    where: online
+    percentage: "{{.percentage}}"
+    save_as: reported
+  - at: 0s
+    action: expect
+    name: GetBaseReport delivered
+    group: reported
+    expect: { event: "command:get_report" }
+    within: 15s
+  - at: 0s
+    action: expect
+    name: device model reported
+    group: reported
+    expect: { event: report_sent }
+    within: 30s
+thresholds:
+  actions:
+    NotifyReport: { max_error_rate: 0% }

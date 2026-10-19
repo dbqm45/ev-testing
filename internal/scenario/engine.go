@@ -304,6 +304,16 @@ func (e *Engine) runScenario(ctx context.Context, sc Scenario) *report.ScenarioR
 		return sr
 	}
 
+	if len(sc.Protocols) > 0 {
+		spoken := e.fleet.Protocols()
+		if !slices.ContainsFunc(sc.Protocols, func(p string) bool { return spoken[p] > 0 }) {
+			sr.Checks = []report.Check{{Name: "prerequisites", Kind: "action", Status: report.Skip,
+				Message: "skipped: no charger speaks " + strings.Join(sc.Protocols, " or ")}}
+			e.printChecks(sr)
+			return sr
+		}
+	}
+
 	r := &run{e: e, sc: sc, start: time.Now(), groups: map[string][]*charger.Charger{}}
 	e.hub.BeginScope()
 	stop := e.watch(ctx, sc.Name, e.estimateDuration(sc), nil)

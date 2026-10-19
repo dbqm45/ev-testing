@@ -61,9 +61,10 @@ startu sesji. `--metrics-addr` wystawia to w formacie Prometheus na żywo.
 ## Mock CPMS (`internal/mockcpms`)
 
 Referencyjny Central System 1.6J i 2.0.1 (wersja z negocjacji subprotokołu, kolejność preferencji
-`--protocols`): walidacja wymaganych pól, autoryzacja (`INVALID*`, `BLOCKED*`,
+`--protocols`): przyjmowanie raportów modelu urządzenia (`NotifyReport`, opcjonalnie prośba
+`GetBaseReport` po bootcie: `--base-report-on-boot`), walidacja wymaganych pól, autoryzacja (`INVALID*`, `BLOCKED*`,
 `EXPIRED*` odrzucane), transakcje, REST API (`/api/chargers/{id}/{remote-start|remote-stop|reset|
-unlock|charging-profile|clear-charging-profile|trigger|configuration|availability}`), `/metrics`.
+unlock|charging-profile|clear-charging-profile|trigger|configuration|availability|report}`), `/metrics`.
 Flagi błędów (`--slow`, `--error-rate`, `--drop`, `--reject-duplicate`, `--max-connections`,
 `--lenient`) pozwalają pokazać, jak platforma wykrywa regresje.
 

@@ -183,7 +183,10 @@ type Scenario struct {
 	// Requires lists target.commands the scenario needs; without them the
 	// scenario is skipped.
 	Requires []string `yaml:"requires"`
-	Actions  []Action `yaml:"actions"`
+	// Protocols limits the scenario to OCPP versions (e.g. ocpp2.0.1); it is
+	// skipped when no charger of the fleet negotiated one of them.
+	Protocols []string `yaml:"protocols"`
+	Actions   []Action `yaml:"actions"`
 }
 
 // ScenarioRef references a library scenario (use + params) and/or defines
@@ -468,6 +471,11 @@ func (sc Scenario) validate() error {
 	}
 	if len(sc.Actions) == 0 {
 		return fmt.Errorf("no actions")
+	}
+	for _, p := range sc.Protocols {
+		if p != charger.ProtocolOCPP16 && p != charger.ProtocolOCPP201 {
+			return fmt.Errorf("protocols: %q is not %s or %s", p, charger.ProtocolOCPP16, charger.ProtocolOCPP201)
+		}
 	}
 	groups := map[string]bool{}
 	for i, a := range sc.Actions {
