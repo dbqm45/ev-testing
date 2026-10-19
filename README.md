@@ -197,15 +197,20 @@ Pełna referencja akcji, oczekiwań i progów: [docs/scenarios.md](docs/scenario
 
 ## CI/CD
 
+W repozytorium CPMS wystarczy jeden krok – akcja buduje evtest, uruchamia test, porównuje z ostatnim
+przebiegiem na `main` i komentuje wynik w pull requeście:
+
 ```yaml
-# .github/workflows/cpms.yml w repozytorium CPMS
-- run: docker compose -f deploy/ephemeral.yml up -d          # wasz CPMS
-- run: evtest run -f evtest/release.yaml --report-dir evtest-report
-  env: { CPMS_URL: "ws://localhost:8180/ocpp", CPMS_VERSION: "${{ github.sha }}" }
-- uses: actions/upload-artifact@v4
-  if: always()
-  with: { name: evtest-report, path: evtest-report/ }
+- uses: dbqm45/ev-testing@v0.1
+  with:
+    definition: evtest/smoke.yaml
+    target-url: ws://localhost:8180/ocpp
+    baseline-branch: main
 ```
+
+GitLab, Jenkins i inne: obraz `ghcr.io/dbqm45/ev-testing` albo binarki z GitHub Release, plus
+`evtest summary` (Markdown do komentarza). Wszystko w [docs/ci.md](docs/ci.md), przykłady
+w [examples/ci/](examples/ci/).
 
 Kody wyjścia: `0` PASS/WARN, `1` FAIL (lub regresja w `compare`), `2` błąd konfiguracji.
 

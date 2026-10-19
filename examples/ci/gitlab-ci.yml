@@ -1,0 +1,41 @@
+# .gitlab-ci.yml fragment for a CPMS repository on GitLab. Uses the evtest
+# Docker image published with every release (ghcr.io/dbqm45/ev-testing; for a
+# private repository add registry credentials, or mirror the image).
+#
+# Merge requests: smoke test, comparison with the last run on main, summary
+# as a merge request note (needs a project access token with api scope in
+# EVTEST_GITLAB_TOKEN). main: release gate, its report is the next baseline.
+evtest:
+  stage: test
+  image:
+    name: ghcr.io/dbqm45/ev-testing:0.1
+    entrypoint: [""]
+  variables:
+    CPMS_URL: "wss://cpms-$CI_COMMIT_REF_SLUG.staging.example.com/ocpp"
+    EVTEST_PLAIN: "1"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      variables: { DEFINITION: evtest/smoke.yaml }
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      variables: { DEFINITION: evtest/release.yaml }
+  script:
+    - apk add --no-cache curl > /dev/null
+    # Baseline: the result of the last successful evtest job on the default branch.
+    - >
+      curl -fsS -o baseline.json -H "JOB-TOKEN: $CI_JOB_TOKEN"
+      "$CI_API_V4_URL/projects/$CI_PROJECT_ID/jobs/artifacts/$CI_DEFAULT_BRANCH/raw/evtest-report/result.json?job=$CI_JOB_NAME"
+      || rm -f baseline.json
+    - set +e; evtest run -f "$DEFINITION" --target "$CPMS_URL" --target-version "$CI_COMMIT_SHORT_SHA" --report-dir evtest-report; code=$?; set -e
+    - BASE=""; [ -f baseline.json ] && BASE="-baseline baseline.json"
+    - evtest summary $BASE -report-url "$CI_JOB_URL/artifacts/browse/evtest-report" evtest-report/result.json > evtest-report/summary.md || true
+    - >
+      if [ -n "$CI_MERGE_REQUEST_IID" ] && [ -n "$EVTEST_GITLAB_TOKEN" ]; then
+      curl -fsS -X POST -H "PRIVATE-TOKEN: $EVTEST_GITLAB_TOKEN" --data-urlencode "body@evtest-report/summary.md"
+      "$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes" > /dev/null; fi
+    - if [ -f baseline.json ]; then evtest compare -tolerance 20% baseline.json evtest-report/result.json || code=1; fi
+    - exit $code
+  artifacts:
+    when: always
+    paths: [evtest-report/]
+    reports:
+      junit: evtest-report/junit.xml

@@ -34,31 +34,22 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     needs: test
+    permissions:
+      contents: read
+      actions: read          # baseline download from the last run on main
+      pull-requests: write   # summary comment
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Dogfooding: the GitHub Action CPMS teams use (action.yml), against the
+      # bundled mock, compared with the last run on main.
+      - uses: ./
         with:
-          go-version-file: go.mod
-      - name: Build
-        run: go build -o evtest ./cmd/evtest
-      - name: Start CPMS under test (bundled mock)
-        run: ./evtest mock-cpms --addr :9000 &
-      - name: Run virtual fleet
-        env:
-          CPMS_URL: ws://localhost:9000/ocpp
-          CPMS_VERSION: ${{ github.sha }}
-        run: ./evtest run -f examples/smoke.yaml --chargers 200 --report-dir evtest-report
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: evtest-report
-          path: evtest-report/
-      - name: Publish test results
-        if: always()
-        run: |
-          echo "### evtest" >> "$GITHUB_STEP_SUMMARY"
-          echo "Report: download the \`evtest-report\` artifact (report.html, junit.xml, result.json)." >> "$GITHUB_STEP_SUMMARY"
+          definition: examples/smoke.yaml
+          mock: "true"
+          target-url: ws://localhost:9000/ocpp
+          chargers: "200"
+          baseline-branch: main
+          fail-on-regression: "false"   # shared runners are too noisy for latency gates
 
   # run.sh must keep working with bash 3.2, the default shell on macOS.
   # docker and uname are stubbed: this checks the script, not Docker.

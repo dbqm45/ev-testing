@@ -92,6 +92,8 @@ Po każdym scaleniu do `main` workflow `Release` (`.github/workflows/release.yml
 5. **Tworzy GitHub Release** `vX.Y.Z` z wpisem z changelogu (`node scripts/release-notes.js X.Y.Z`).
    Istniejące wydanie zostaje bez zmian; brakujące (np. gdy przebieg padł po otagowaniu) tworzy następny
    przebieg na `main` albo ręczne *Run workflow*.
+6. **Publikuje binarki i obraz Dockera** (joby `binaries` i `image`): archiwa dla Linux/macOS/Windows
+   dołączone do GitHub Release i obraz `ghcr.io/dbqm45/ev-testing:X.Y.Z` (+ `:X.Y`, `:latest`).
 
 Kilka PR-ów scalonych szybko po sobie: przebiegi czekają w kolejce (`concurrency: release`), więc nigdy nie
 wyliczą tej samej wersji dwa razy. Jeśli w trakcie wydania na `main` trafi nowy commit, push commitu wydania
@@ -135,5 +137,6 @@ Zasady:
   dokumentacji; commity i tytuły PR są po angielsku.
 - Skrypty i ich testy są w `scripts/` i `scripts/test/` (`npm run test:scripts`), bo `npm test` uruchamia
   testy Go.
-- Bez obrazu Dockera i binarek w wydaniu – obraz budowany jest lokalnie (`./run.sh build`). Publikacja
-  obrazu do GHCR i binarek w GitHub Release to możliwe rozszerzenie.
+- Wydanie dodatkowo publikuje binarki (Linux, macOS, Windows; job `binaries`, dołączone do GitHub
+  Release z `checksums.txt`) i obraz Dockera `ghcr.io/dbqm45/ev-testing:X.Y.Z`, `:X.Y`, `:latest`
+  (job `image`, wymaga uprawnienia `packages: write`) – dla CI bez Go ([docs/ci.md](docs/ci.md)).

@@ -1,0 +1,218 @@
+name: evtest
+description: Test a CPMS with a fleet of virtual OCPP chargers; report in the job summary and the pull request, compare with the last release.
+author: dbqm45
+branding:
+  icon: zap
+  color: green
+
+# Usage (docs/ci.md):
+#   - uses: dbqm45/ev-testing@v0.1.1
+#     with:
+#       definition: evtest/smoke.yaml
+#       target-url: wss://cpms-pr-${{ github.event.number }}.staging.example.com/ocpp
+#       baseline-branch: main
+inputs:
+  definition:
+    description: Test definition (YAML) in your repository.
+    required: true
+  target-url:
+    description: Overrides target.url.
+    default: ""
+  target-version:
+    description: CPMS version shown in reports and used by the comparison (default the commit SHA).
+    default: ""
+  protocol:
+    description: Overrides target.protocol (ocpp1.6, ocpp2.0.1, auto).
+    default: ""
+  chargers:
+    description: Overrides fleet.chargers.
+    default: ""
+  only:
+    description: Comma separated scenario names or ids to run.
+    default: ""
+  baseline:
+    description: result.json of an earlier run to compare with.
+    default: ""
+  baseline-branch:
+    description: Compare with the result of the last successful run of this workflow on this branch (e.g. main); downloaded from its artifact.
+    default: ""
+  tolerance:
+    description: Allowed degradation before a metric counts as regression.
+    default: "20%"
+  fail-on-regression:
+    description: Fail the step when the comparison finds a regression.
+    default: "true"
+  comment:
+    description: Post (and update) the summary as a pull request comment.
+    default: "true"
+  comment-key:
+    description: Distinguishes the comments of several evtest jobs in one pull request (default the definition path).
+    default: ""
+  artifact-name:
+    description: Name of the uploaded report artifact (report.html, junit.xml, result.json); also where baseline-branch looks.
+    default: evtest-report
+  mock:
+    description: Start the bundled mock CPMS on localhost:9000 first (to try the action, or for evtest's own CI).
+    default: "false"
+  github-token:
+    description: Token for the pull request comment and the baseline download.
+    default: ${{ github.token }}
+
+outputs:
+  status:
+    description: PASS, WARN, FAIL or ERROR.
+    value: ${{ steps.run.outputs.status }}
+  regressions:
+    description: Number of regressions against the baseline (empty without a baseline).
+    value: ${{ steps.compare.outputs.regressions }}
+  report-dir:
+    description: Directory with report.html, junit.xml, result.json and summary.md.
+    value: ${{ steps.run.outputs.report-dir }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+
+    - name: Build evtest
+      shell: bash
+      run: |
+        go build -C "$GITHUB_ACTION_PATH" -o "$RUNNER_TEMP/evtest" ./cmd/evtest
+        "$RUNNER_TEMP/evtest" version
+
+    - name: Start the mock CPMS
+      if: inputs.mock == 'true'
+      shell: bash
+      run: |
+        nohup "$RUNNER_TEMP/evtest" mock-cpms --addr :9000 > "$RUNNER_TEMP/mock-cpms.log" 2>&1 &
+        for _ in $(seq 50); do curl -fs localhost:9000/healthz > /dev/null && exit 0; sleep 0.2; done
+        echo "::error::mock CPMS did not start"; cat "$RUNNER_TEMP/mock-cpms.log"; exit 1
+
+    - name: Download the baseline
+      if: inputs.baseline-branch != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BRANCH: ${{ inputs.baseline-branch }}
+        ARTIFACT: ${{ inputs.artifact-name }}
+      run: |
+        workflow=$(basename "${GITHUB_WORKFLOW_REF%@*}")
+        run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --branch "$BRANCH" --status success \
+          --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+        if [ -z "$run_id" ]; then
+          echo "::notice::no successful run of $workflow on $BRANCH yet — nothing to compare with"
+          exit 0
+        fi
+        dir="$RUNNER_TEMP/evtest-baseline"
+        if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir "$dir" && [ -f "$dir/result.json" ]; then
+          echo "EVTEST_BASELINE=$dir/result.json" >> "$GITHUB_ENV"
+          echo "Baseline: run $run_id on $BRANCH"
+        else
+          echo "::warning::could not download artifact $ARTIFACT from run $run_id — continuing without a baseline"
+        fi
+
+    - name: Run evtest
+      id: run
+      shell: bash
+      env:
+        DEFINITION: ${{ inputs.definition }}
+        TARGET_URL: ${{ inputs.target-url }}
+        TARGET_VERSION: ${{ inputs.target-version }}
+        PROTOCOL: ${{ inputs.protocol }}
+        CHARGERS: ${{ inputs.chargers }}
+        ONLY: ${{ inputs.only }}
+        EVTEST_PLAIN: "1"
+      run: |
+        dir="$RUNNER_TEMP/evtest-report"
+        args=(run -f "$DEFINITION" --report-dir "$dir" --target-version "${TARGET_VERSION:-${GITHUB_SHA::12}}")
+        [ -n "$TARGET_URL" ] && args+=(--target "$TARGET_URL")
+        [ -n "$PROTOCOL" ] && args+=(--protocol "$PROTOCOL")
+        [ -n "$CHARGERS" ] && args+=(--chargers "$CHARGERS")
+        [ -n "$ONLY" ] && args+=(--only "$ONLY")
+        set +e
+        "$RUNNER_TEMP/evtest" "${args[@]}"
+        code=$?
+        set -e
+        status=ERROR
+        if [ -f "$dir/result.json" ]; then status=$(jq -r .status "$dir/result.json"); fi
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+        echo "report-dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Compare with the baseline
+      id: compare
+      if: steps.run.outputs.status != 'ERROR'
+      shell: bash
+      env:
+        BASELINE: ${{ inputs.baseline }}
+        TOLERANCE: ${{ inputs.tolerance }}
+        DIR: ${{ steps.run.outputs.report-dir }}
+      run: |
+        base="${BASELINE:-${EVTEST_BASELINE:-}}"
+        if [ -z "$base" ]; then exit 0; fi
+        set +e
+        "$RUNNER_TEMP/evtest" compare -tolerance "$TOLERANCE" -o "$DIR/comparison.json" "$base" "$DIR/result.json"
+        set -e
+        echo "regressions=$(jq -r .regressions "$DIR/comparison.json")" >> "$GITHUB_OUTPUT"
+        echo "baseline=$base" >> "$GITHUB_OUTPUT"
+
+    - name: Summary
+      if: steps.run.outputs.status != 'ERROR'
+      shell: bash
+      env:
+        DIR: ${{ steps.run.outputs.report-dir }}
+        BASELINE: ${{ steps.compare.outputs.baseline }}
+        TOLERANCE: ${{ inputs.tolerance }}
+        KEY: ${{ inputs.comment-key || inputs.definition }}
+      run: |
+        args=(summary -tolerance "$TOLERANCE" -report-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+        [ -n "$BASELINE" ] && args+=(-baseline "$BASELINE")
+        { echo "<!-- evtest:$KEY -->"; "$RUNNER_TEMP/evtest" "${args[@]}" "$DIR/result.json"; } > "$DIR/summary.md"
+        cat "$DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload the report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.report-dir }}
+        if-no-files-found: ignore
+
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event_name == 'pull_request' && steps.run.outputs.status != 'ERROR'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        DIR: ${{ steps.run.outputs.report-dir }}
+        KEY: ${{ inputs.comment-key || inputs.definition }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        # One comment per definition, updated on every push instead of piling up.
+        marker="<!-- evtest:$KEY -->"
+        id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | tail -n 1 || true)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$DIR/summary.md" > /dev/null \
+            || echo "::warning::could not update the pull request comment (fork or missing pull-requests: write)"
+        else
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$DIR/summary.md" > /dev/null \
+            || echo "::warning::could not comment on the pull request (fork or missing pull-requests: write)"
+        fi
+
+    - name: Result
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+        STATUS: ${{ steps.run.outputs.status }}
+        REGRESSIONS: ${{ steps.compare.outputs.regressions }}
+        FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+      run: |
+        echo "evtest: $STATUS${REGRESSIONS:+, $REGRESSIONS regression(s)}"
+        if [ "$CODE" != "0" ]; then exit "$CODE"; fi
+        if [ "$FAIL_ON_REGRESSION" = "true" ] && [ "${REGRESSIONS:-0}" -gt 0 ]; then
+          echo "::error::evtest found $REGRESSIONS regression(s) against the baseline"
+          exit 1
+        fi

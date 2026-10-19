@@ -21,5 +21,5 @@ Walidacja na prawdziwym CPMS: SteVe 3.14.1 (`npm run steve`, `deploy/steve/`) �
 2. Roaming OCPI jako osobna sekcja testu (wirtualny partner eMSP/CPO, sesje, CDR, taryfy).
 3. Tryb rozproszony floty (gRPC/HTTP koordynator, shardowanie po ID ładowarki).
 4. OpenTelemetry: span per wywołanie OCPP z correlation ID, eksport do Tempo/Jaeger.
-5. GitHub Action / GitLab template opakowujące `evtest run` + komentarz z wynikiem w PR.
+5. ✅ GitHub Action (komentarz w PR, porównanie z `main`), szablon GitLab, obraz Dockera i binarki w wydaniach – [ci.md](ci.md).
 6. Web Console: historia przebiegów, trend regresji między wydaniami, drill-down do osi czasu – szczegółowy plan w [roadmap-ui.md](roadmap-ui.md).
