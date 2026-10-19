@@ -3,3 +3,4 @@
 *.jsonl
 /bin/
 node_modules/
+scripts/test/.tmp-release/
