@@ -1,7 +1,8 @@
 {
   "name": "ev-testing",
+  "version": "0.1.0",
   "private": true,
-  "description": "npm shortcuts for evtest (a Go project, no Node dependencies). Runs with Go if installed, otherwise Docker.",
+  "description": "npm shortcuts for evtest (a Go project, no Node dependencies). Runs with Go if installed, otherwise Docker. Also holds the version and the release scripts (RELEASING.md).",
   "scripts": {
     "demo": "bash ./run.sh demo",
     "demo:buggy": "bash ./run.sh demo --buggy",
@@ -14,6 +15,10 @@
     "build": "bash ./run.sh build",
     "steve": "bash ./run.sh steve",
     "steve:down": "bash ./run.sh steve-down",
-    "evtest": "bash ./run.sh evtest"
+    "evtest": "bash ./run.sh evtest",
+    "test:scripts": "node --test \"scripts/test/*.test.js\"",
+    "release": "node scripts/release.js",
+    "lint:commit": "node scripts/check-commit-message.js",
+    "hooks:install": "git config core.hooksPath .githooks"
   }
 }

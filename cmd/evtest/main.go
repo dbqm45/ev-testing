@@ -97,8 +97,6 @@ func main() {
 	os.Exit(code)
 }
 
-var version = "0.1.0-dev"
-
 func fail(err error) int {
 	fmt.Fprintln(os.Stderr, "error:", err)
 	return exitError

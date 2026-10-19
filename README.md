@@ -248,6 +248,7 @@ internal/metrics/      histogramy, liczniki, Prometheus
 internal/mockcpms/     referencyjny Central System z wstrzykiwalnymi błędami
 internal/ocpp/         ramkowanie OCPP-J i wiadomości 1.6 (v16) oraz 2.0.1 (v201)
 examples/              smoke, release, chaos, capacity, matrix
+scripts/               wersjonowanie i wydania (Conventional Commits, changelog)
 ```
 
 ## Rozwój
@@ -255,4 +256,17 @@ examples/              smoke, release, chaos, capacity, matrix
 ```bash
 go test -race ./...          # unit + end-to-end (flota vs mock CPMS, ~80 s)
 go test -short ./...         # bez testów end-to-end
+```
+
+### Wersje i wydania
+
+Wersja (`evtest version`) jest podnoszona automatycznie po każdym scaleniu do `main` na podstawie tytułów PR
+w formacie [Conventional Commits](https://www.conventionalcommits.org/pl/v1.0.0/) (`feat: …` → nowa
+funkcja, `fix: …` → poprawka); workflow dodaje wpis do [CHANGELOG.md](CHANGELOG.md), taguje `vX.Y.Z`
+i tworzy GitHub Release. Zasady: [RELEASING.md](RELEASING.md).
+
+```bash
+npm run hooks:install                          # raz na klon: sprawdzanie komunikatów commitów
+npm run lint:commit -- "feat(charger): …"      # sprawdzenie tytułu PR
+npm run release -- --dry-run                   # jaka byłaby następna wersja
 ```
