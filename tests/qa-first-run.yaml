@@ -1,0 +1,32 @@
+# First run against the CPMS on QA: 10 virtual chargers that are easy to
+# find in the CPMS, and the smoke suite (connection, heartbeat, a charging
+# session, an unknown RFID card, an unknown OCPP action). About a minute.
+#
+# Run by .github/workflows/qa.yml; locally:
+#   CPMS_URL=wss://ocpp.qa.example.com/ocpp evtest run -f tests/qa-first-run.yaml
+name: "QA – first run"
+
+target:
+  url: ${CPMS_URL}
+  version: ${CPMS_VERSION:-qa}
+  protocol: ${CPMS_PROTOCOL:-ocpp1.6}        # ocpp1.6 | ocpp2.0.1 | auto
+  # 0 = no authentication, 1 = Basic auth over ws://, 2 = TLS + Basic auth.
+  # Profile 3 (client certificates) needs client_ca or client_cert: docs/security.md.
+  security:
+    profile: ${CPMS_SECURITY_PROFILE:-0}
+    password: "${CPMS_CP_SECRET}"
+
+fleet:
+  chargers: 10
+  id_prefix: "EVTEST-QA-"                   # EVTEST-QA-00001 … EVTEST-QA-00010, the same in every run
+  id_tags: ["EVTEST-RFID-1", "EVTEST-RFID-2"]
+  ramp_up: 5s
+  models:
+    - profile: generic-ac-22
+      vendor: EVTEST                        # BootNotification: vendor and model (max. 20 characters in 1.6)
+      model: Virtual-AC22
+
+settings:
+  startup_timeout: 60s
+
+suites: [smoke]

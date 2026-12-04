@@ -1,0 +1,53 @@
+name: evtest QA
+
+# Tests the CPMS on QA with 10 virtual chargers (tests/qa-first-run.yaml),
+# by hand (Actions → evtest QA → Run workflow) and every weekday morning.
+# Nothing in the CPMS repositories changes. docs/ci.md, "Testing an
+# environment from this repository".
+#
+# Set up once in Settings → Secrets and variables → Actions:
+#   variable CPMS_QA_URL              OCPP endpoint on QA, e.g. wss://ocpp.qa.example.com/ocpp
+#   variable CPMS_QA_PROTOCOL         optional: ocpp1.6 (default), ocpp2.0.1 or auto
+#   variable CPMS_QA_SECURITY_PROFILE optional: 0 (default), 1 or 2
+#   secret   CPMS_QA_CP_SECRET        optional: the chargers' Basic auth password (profiles 1, 2)
+# Until CPMS_QA_URL is set the job is skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      chargers:
+        description: Number of virtual chargers
+        default: "10"
+      protocol:
+        description: OCPP version (empty = the CPMS_QA_PROTOCOL variable)
+        default: ""
+  schedule:
+    - cron: "17 5 * * 1-5"
+
+concurrency:
+  group: evtest-qa
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read   # baseline: the report of the last successful run
+
+jobs:
+  qa:
+    if: vars.CPMS_QA_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          definition: tests/qa-first-run.yaml
+          target-url: ${{ vars.CPMS_QA_URL }}
+          chargers: ${{ inputs.chargers || '10' }}
+          protocol: ${{ inputs.protocol }}
+          baseline-branch: main
+          artifact-name: evtest-qa-report
+          fail-on-regression: "false"   # report regressions, fail only on FAIL
+        env:
+          CPMS_PROTOCOL: ${{ vars.CPMS_QA_PROTOCOL || 'ocpp1.6' }}
+          CPMS_SECURITY_PROFILE: ${{ vars.CPMS_QA_SECURITY_PROFILE || '0' }}
+          CPMS_CP_SECRET: ${{ secrets.CPMS_QA_CP_SECRET }}
