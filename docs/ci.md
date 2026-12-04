@@ -75,6 +75,27 @@ Uwagi:
 
 Repozytorium evtest samo używa tej akcji w swoim CI (job `smoke`, przeciw mockowi).
 
+## Testowanie środowiska z tego repozytorium
+
+Najprostszy start, bez zmian w repozytoriach CPMS: workflow `evtest QA`
+([.github/workflows/qa.yml](../.github/workflows/qa.yml)) testuje środowisko QA definicją
+[tests/qa-first-run.yaml](../tests/qa-first-run.yaml) – 10 ładowarek `EVTEST-QA-00001…00010`
+(producent `EVTEST`, karty `EVTEST-RFID-1/2`), zestaw `smoke`, około minuty. Uruchamia się ręcznie
+(*Actions → evtest QA → Run workflow*, z liczbą ładowarek i wersją OCPP) i w dni robocze rano.
+
+Raz, w *Settings → Secrets and variables → Actions*:
+
+| Nazwa | Rodzaj | Wartość |
+|---|---|---|
+| `CPMS_QA_URL` | variable | endpoint OCPP na QA, np. `wss://ocpp.qa.firma.com/ocpp` (bez tej zmiennej job jest pomijany) |
+| `CPMS_QA_PROTOCOL` | variable, opcjonalnie | `ocpp1.6` (domyślnie), `ocpp2.0.1` albo `auto` |
+| `CPMS_QA_SECURITY_PROFILE` | variable, opcjonalnie | `0` (domyślnie), `1` albo `2` |
+| `CPMS_QA_CP_SECRET` | secret, opcjonalnie | hasło Basic auth ładowarek (profile 1 i 2) |
+
+Runner musi widzieć endpoint OCPP: przy QA dostępnym tylko w sieci firmowej zmień `runs-on` na
+self-hosted runner w tej sieci. Wynik: podsumowanie joba, artefakt `evtest-qa-report`
+(`report.html`, `junit.xml`, `result.json`) i porównanie z poprzednim udanym przebiegiem.
+
 ## GitLab CI, Jenkins i inne
 
 Każde wydanie publikuje:
