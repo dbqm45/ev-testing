@@ -111,6 +111,9 @@ Co dokładnie testuje `evtest`, czego nie testuje, jak wybrać wersję OCPP i ja
 
 ## Podłączanie własnego CPMS
 
+**Pierwszy test na Waszym środowisku testowym krok po kroku** (10 ładowarek, około minuty, potem
+automatycznie z GitHuba): [docs/first-run.md](docs/first-run.md).
+
 `evtest` udaje fizyczne ładowarki: łączy się z CPMS przez OCPP (WebSocket) dokładnie tak jak
 stacje w terenie, a opcjonalnie wywołuje API CPMS (przygotowanie danych, komendy zdalne).
 Jak to działa, co ustalić o swoim CPMS i jak go podłączyć krok po kroku:

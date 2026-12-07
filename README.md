@@ -115,6 +115,9 @@ with a very large fleet (e.g. a million chargers): [docs/faq.md](docs/faq.md).
 
 ## Connecting your own CPMS
 
+**First test against your own test environment, step by step** (10 chargers, about a minute, then
+automatically from GitHub): [docs/first-run.md](docs/first-run.md) (in Polish).
+
 `evtest` pretends to be physical chargers: it connects to the CPMS over OCPP (WebSocket) exactly like
 chargers in the field and, optionally, calls the CPMS API (preparing data, remote commands). How it
 works, what to find out about your CPMS and how to connect it step by step:
