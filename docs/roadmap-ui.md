@@ -33,7 +33,7 @@ między wydaniami CPMS. Bez zmian w silniku – serwer wywołuje tę samą funkc
 ## Najbliższe kroki techniczne
 
 1. Makieta głównych ekranów (UI-0) i decyzja o zakresie pierwszej wersji.
-2. Model danych przebiegów i REST API na bazie istniejącego `report.Result` (UI-1).
+2. Model danych przebiegów i REST API na bazie istniejącego `report.Result` (UI-1) – rozpisane na zadania w [ui-1-plan.md](ui-1-plan.md).
 3. `evtest run --upload`, żeby wyniki z CI od razu zasilały historię.
 4. Zdarzenia postępu silnika jako ustrukturyzowany strumień (dziś to tekst w `Options.Progress`),
    wykorzystywany zarówno przez konsolę, jak i przez podgląd na żywo (UI-4).
