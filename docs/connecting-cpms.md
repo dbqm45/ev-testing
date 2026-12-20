@@ -3,6 +3,9 @@
 Ten dokument opisuje, jak testy łączą się z CPMS i jak podłączyć dowolny CPMS – także
 customowe rozwiązanie organizacji, o którym na starcie niewiele wiadomo.
 
+> Chcesz po prostu sprawdzić, czy evtest połączy się z Waszym środowiskiem testowym? Gotowa
+> instrukcja krok po kroku z 10 ładowarkami: [first-run.md](first-run.md).
+
 ## Szybka ścieżka
 
 ### 1. Sprawdź, że wszystko działa – na mocku

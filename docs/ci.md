@@ -82,6 +82,7 @@ Najprostszy start, bez zmian w repozytoriach CPMS: workflow `evtest QA`
 [tests/qa-first-run.yaml](../tests/qa-first-run.yaml) – 10 ładowarek `EVTEST-QA-00001…00010`
 (producent `EVTEST`, karty `EVTEST-RFID-1/2`), zestaw `smoke`, około minuty. Uruchamia się ręcznie
 (*Actions → evtest QA → Run workflow*, z liczbą ładowarek i wersją OCPP) i w dni robocze rano.
+Instrukcja krok po kroku, od pierwszej próby z komputera po ten workflow: [first-run.md](first-run.md).
 
 Raz, w *Settings → Secrets and variables → Actions*:
 
